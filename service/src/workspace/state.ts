@@ -3,6 +3,7 @@ import * as path from "path";
 import { HistoryDb } from "./history-db";
 import { Message, WorkspaceState } from "./workspace";
 import type { CommandInfo, StreamEvent } from "../session/claude";
+import type { Backend, ModelOption } from "../config/presets";
 
 const DATA_DIR = ".agent-team";
 const CACHE_DIR = "cache";
@@ -185,6 +186,8 @@ export interface RuntimeSettings {
   defaultAccount?: string | null;
   // Last slash-command list reported by the Claude SDK (see Server.commands).
   commands?: CommandInfo[];
+  // The models each backend last said it offers (presets.ts: offeredModels).
+  models?: Partial<Record<Backend, ModelOption[]>>;
 }
 
 function settingsPath(baseDir: string): string {

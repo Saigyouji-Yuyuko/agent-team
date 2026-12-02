@@ -46,6 +46,7 @@ export const DSH: AcpAgent = {
     const id = dshModelId(model);
     return offered.find((v) => modelOf(v) === id) ?? id;
   },
+  modelId: modelOf,
   lost: /session is not resumable/,
   held: /already owned by an active write handle/,
   tool: (call: ToolCall) => {

@@ -39,7 +39,14 @@ import {
   type TaskEnd,
 } from "./agy-tasks";
 import type { PanelTool, PanelToolset } from "../project/tools";
-import { agyModelId, defaultEffortForModel, effortLevelsForModel } from "../config/presets";
+import {
+  acpOffer,
+  agyModelId,
+  defaultEffortForModel,
+  effortLevelsForModel,
+  setOfferedModels,
+} from "../config/presets";
+import { optionChoices } from "./acp-agent";
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" ? (v as Obj) : {});
@@ -563,6 +570,16 @@ export class AgySession extends EventEmitter {
       if (o.id === "model") this.applied.model = o.currentValue;
       if (o.id === "thought_level") this.applied.effort = o.currentValue;
     }
+    // The models agy offers are the picker's list for it.
+    const model = options?.find((o) => o.id === "model");
+    const choices = model ? optionChoices(model) : [];
+    if (!model || !choices.length) return;
+    const effort = options?.find((o) => o.id === "thought_level");
+    const levels = effort ? optionChoices(effort).map((c) => c.value) : [];
+    setOfferedModels(
+      "agy",
+      acpOffer("agy", choices, undefined, { value: model.currentValue, levels }),
+    );
   }
 
   private async applyConfig(client: AppServerClient): Promise<void> {

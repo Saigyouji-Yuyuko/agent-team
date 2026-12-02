@@ -16,7 +16,7 @@ import { ProjectStore } from "../service/src/project/store";
 import { ObjectiveStore, type Objective } from "../service/src/project/objectives";
 import { closeHistory, saveIndex, saveWorkspace } from "../service/src/workspace/state";
 import { LEAD_MODEL } from "../service/src/project/manager";
-import { MODEL_OPTIONS } from "../service/src/config/presets";
+import { findModelOption } from "../service/src/config/presets";
 import type {
   AgentState,
   Message,
@@ -128,7 +128,7 @@ function seed(): void {
   // As the server adds them: the lead's model (workers inherit it), its
   // default effort, permissions bypassed.
   const model = LEAD_MODEL;
-  const effort = MODEL_OPTIONS.find((m) => m.id === model)?.effort;
+  const effort = findModelOption(model)?.effort;
   const agent = (name: string, avatar: string, color: string, cwd: string): AgentState => ({
     id: id("agent"),
     name,

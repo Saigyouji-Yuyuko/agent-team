@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { z } from "zod";
-import { CodexSession } from "../../src/session/codex";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { CodexSession, readCodexModels } from "../../src/session/codex";
 import type { RpcMessage, Transport } from "../../src/session/codex-rpc";
 import type { StreamEvent } from "../../src/session/claude";
 import { HostRegistry, LocalHost } from "../../src/session/host";
@@ -1089,5 +1092,81 @@ describe("codex steering through the workspace", () => {
     userMessage("u2", note.id);
     expect(entry.delivered?.id).toBe(note.id);
     expect(entry.input?.id).toBe(note.id);
+  });
+});
+
+describe("the models codex offers", () => {
+  const model = (id: string, over: Record<string, unknown> = {}) => ({
+    id,
+    displayName: id.toUpperCase(),
+    hidden: false,
+    supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "max" }],
+    defaultReasoningEffort: "low",
+    serviceTiers: [{ id: "priority" }],
+    ...over,
+  });
+  let home: string;
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "agent-team-codex-home-"));
+  });
+  afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
+
+  it("reads every page of model/list from an app-server that starts no thread", async () => {
+    server.handlers["model/list"] = (p) =>
+      p.cursor
+        ? { data: [model("gpt-b", { serviceTiers: [] })], nextCursor: null }
+        : { data: [model("gpt-a"), model("gpt-h", { hidden: true })], nextCursor: "page2" };
+    const models = await readCodexModels({ CODEX_HOME: home }, () => server.transport());
+    expect(models).toEqual([
+      {
+        id: "gpt-a",
+        label: "GPT-A",
+        backend: "codex",
+        effortLevels: ["low", "max"],
+        defaultEffort: "low",
+        fastTier: "priority",
+      },
+      {
+        id: "gpt-b",
+        label: "GPT-B",
+        backend: "codex",
+        effortLevels: ["low", "max"],
+        defaultEffort: "low",
+      },
+    ]);
+    expect(server.sent("model/list")).toEqual([
+      { cursor: null, includeHidden: false },
+      { cursor: "page2", includeHidden: false },
+    ]);
+    expect(server.written.map((m) => m.method).filter(Boolean)).toEqual([
+      "initialize",
+      "initialized",
+      "model/list",
+      "model/list",
+    ]);
+  });
+
+  it("starts no app-server where codex was never run, nor on a session's test transport", async () => {
+    let opened = 0;
+    const open = () => {
+      opened++;
+      return server.transport();
+    };
+    expect(await readCodexModels({ CODEX_HOME: path.join(home, "none") }, open)).toBeNull();
+    expect(await readCodexModels({ HOME: home }, open)).toBeNull();
+    expect(opened).toBe(0);
+    // A home under HOME counts.
+    fs.mkdirSync(path.join(home, ".codex"));
+    server.handlers["model/list"] = () => ({ data: [model("gpt-a")], nextCursor: null });
+    expect((await readCodexModels({ HOME: home }, open))?.map((m) => m.id)).toEqual(["gpt-a"]);
+    expect(await readCodexModels({ CODEX_HOME: home })).toBeNull();
+    expect(server.connections).toBe(1);
+  });
+
+  it("has no list when the app-server refuses the request", async () => {
+    server.handlers["model/list"] = () => {
+      throw new Error("unknown method");
+    };
+    expect(await readCodexModels({ CODEX_HOME: home }, () => server.transport())).toBeNull();
   });
 });

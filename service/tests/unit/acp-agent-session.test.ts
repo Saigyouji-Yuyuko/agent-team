@@ -5,6 +5,12 @@ import { DshSession } from "../../src/session/dsh";
 import { LocalHost } from "../../src/session/host";
 import type { RpcMessage, Transport } from "../../src/session/codex-rpc";
 import type { StreamEvent } from "../../src/session/claude";
+import {
+  effortLevelsForModel,
+  findModelOption,
+  modelOptions,
+  setOfferedModels,
+} from "../../src/config/presets";
 
 type Params = Record<string, unknown>;
 type Update = Record<string, unknown>;
@@ -178,6 +184,8 @@ afterEach(() => {
   AcpAgentSession.hooks = null;
   delete process.env.AGENT_TEAM_DSH_EXECUTABLE;
   delete process.env.AGENT_TEAM_CODEBUDDY_EXECUTABLE;
+  setOfferedModels("dsh", []);
+  setOfferedModels("codebuddy", []);
 });
 
 function watch<S extends AcpAgentSession>(s: S) {
@@ -666,5 +674,90 @@ describe("LocalHost", () => {
     expect(restored).toBeInstanceOf(DshSession);
     expect(restored.sessionId).toBe("kept");
     expect(host.restoreSession("b", b.getState())).toBeInstanceOf(CodebuddySession);
+  });
+});
+
+describe("the models an ACP agent offers", () => {
+  const listed = (backend: string) =>
+    modelOptions()
+      .filter((m) => m.backend === backend)
+      .map((m) => m.id);
+
+  it("lists dsh's models as its session names them, with the levels of the one it runs on", async () => {
+    // As dsh 0.2.2 lists them: named, in a named group.
+    fake.handlers["session/new"] = () => ({
+      sessionId: "s1",
+      configOptions: [
+        {
+          id: "model",
+          category: "model",
+          currentValue: '["deepseek-official","deepseek-v5"]',
+          options: [
+            {
+              group: "deepseek-official",
+              name: "DeepSeek",
+              options: [
+                { value: '["deepseek-official","deepseek-v5"]', name: "DeepSeek-V5" },
+                { value: '["deepseek-official","deepseek-flash"]', name: "DeepSeek-V4.1-Flash" },
+              ],
+            },
+          ],
+        },
+        {
+          id: "reasoning_effort",
+          category: "thought_level",
+          currentValue: "high",
+          options: [{ value: "off" }, { value: "high" }],
+        },
+      ],
+    });
+    expect(listed("dsh")).toEqual(["dsh/deepseek-v4-pro", "dsh/deepseek-flash"]);
+    const { s } = dsh("dsh/deepseek-v5", undefined);
+    void s.send("hi");
+    await flush();
+    expect(listed("dsh")).toEqual(["dsh/deepseek-v5", "dsh/deepseek-flash"]);
+    expect(findModelOption("dsh/deepseek-v5")).toEqual({
+      id: "dsh/deepseek-v5",
+      label: "DeepSeek-V5",
+      backend: "dsh",
+      effortLevels: ["off", "high"],
+    });
+    // The other keeps what the hand-kept list says of it.
+    expect(findModelOption("dsh/deepseek-flash")?.label).toBe("DeepSeek V4.1 Flash");
+    expect(effortLevelsForModel("dsh/deepseek-flash")).toEqual(["off", "low", "high", "max"]);
+  });
+
+  it("lists CodeBuddy's models next to the one it is itself set to", async () => {
+    fake.handlers["session/new"] = () => ({
+      sessionId: "s1",
+      configOptions: [
+        {
+          id: "model",
+          currentValue: "auto",
+          options: [{ value: "auto", name: "Auto" }, { value: "glm-5" }],
+        },
+      ],
+    });
+    const { s } = codebuddy();
+    void s.send("hi");
+    await flush();
+    expect(listed("codebuddy")).toEqual(["codebuddy/auto", "codebuddy/glm-5", "codebuddy/default"]);
+    expect(findModelOption("codebuddy/auto")).toEqual({
+      id: "codebuddy/auto",
+      label: "Auto",
+      backend: "codebuddy",
+      effortLevels: [],
+    });
+  });
+
+  it("keeps the list when a session's options name no models", async () => {
+    fake.handlers["session/new"] = () => ({
+      sessionId: "s1",
+      configOptions: [{ id: "reasoning_effort", category: "thought_level", currentValue: "high" }],
+    });
+    const { s } = dsh();
+    void s.send("hi");
+    await flush();
+    expect(listed("dsh")).toEqual(["dsh/deepseek-v4-pro", "dsh/deepseek-flash"]);
   });
 });

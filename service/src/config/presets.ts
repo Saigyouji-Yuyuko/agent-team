@@ -32,6 +32,8 @@ export interface ModelOption {
   // and whether the model has a `fast` parameter. A parameter left out runs
   // at its first allowed value, not the catalog's default variant.
   cursorParams?: { effort?: string; fast?: boolean };
+  // Claude: whether the CLI lists Fast mode for it. Omitted = not asked.
+  fast?: boolean;
 }
 
 // xhigh was introduced with Opus 4.7; older models support the 4 base levels.
@@ -62,10 +64,13 @@ const DSH_EFFORT = ["off", "low", "high", "max"];
 // `codebuddy/default` is the model CodeBuddy itself is set to.
 const CODEBUDDY_PREFIX = "codebuddy/";
 
-// The picker's list. Models dropped from it move to LEGACY_MODELS, so agents
-// still on one keep their settings until switched with /model. Opus 5.5 and
-// the Fables come only with the 1M window: the plain id already has it (the
-// CLI reports 1,000,000), so there is no "[1m]" entry.
+// The hand-kept list: the picker for a backend nothing has been heard from
+// yet (modelOptions), and what no backend says of its models (a label, the
+// effort a new agent starts at, context windows, Cursor's parameters).
+// Models dropped from it move to LEGACY_MODELS, so agents still on one keep
+// their settings until switched with /model. Opus 5.5 and the Fables come
+// only with the 1M window: the plain id already has it (the CLI reports
+// 1,000,000), so there is no "[1m]" entry.
 export const MODEL_OPTIONS: ModelOption[] = [
   {
     id: "claude-opus-5-5",
@@ -354,13 +359,163 @@ export const LEGACY_MODELS: ModelOption[] = [
   },
 ];
 
+// What each backend itself offers, as last heard from it: the CLI's own
+// model list (Claude, Codex) or an ACP agent's model option (agy, dsh,
+// CodeBuddy). The user's CLIs move on their own; a list kept by hand here
+// offered models the account no longer has and missed the new ones.
+const offered = new Map<Backend, ModelOption[]>();
+const listeners = new Set<() => void>();
+let merged: ModelOption[] | null = null;
+
+export function setOfferedModels(backend: Backend, models: ModelOption[]): void {
+  const before = JSON.stringify(offered.get(backend) ?? []);
+  if (JSON.stringify(models) === before) return;
+  if (models.length) offered.set(backend, models);
+  else offered.delete(backend);
+  merged = null;
+  for (const changed of [...listeners]) changed();
+}
+
+export function offeredModels(): Partial<Record<Backend, ModelOption[]>> {
+  return Object.fromEntries(offered);
+}
+
+export function onModelsChanged(changed: () => void): () => void {
+  listeners.add(changed);
+  return () => listeners.delete(changed);
+}
+
+const base = (id: string) => id.replace(/\[1m\]$/, "");
+
+// A backend's models: what it offers, each with what the hand-kept entry
+// of that id adds, followed by the panel's own variant of it (the 1M-window
+// id); then what the backend would never list (a configured provider's
+// models on the Claude CLI, the model a CLI is itself set to).
+function backendModels(backend: Backend, own: ModelOption[]): ModelOption[] {
+  const hand = MODEL_OPTIONS.filter((m) => m.backend === backend);
+  const out: ModelOption[] = [];
+  for (const o of own) {
+    const known = [...MODEL_OPTIONS, ...LEGACY_MODELS].find((m) => m.id === o.id);
+    const levels = o.effortLevels ?? known?.effortLevels;
+    const { effort: start, defaultEffort: usual, ...rest } = known ?? {};
+    // A hand-kept level only while the backend still lists it.
+    const still = (level: string | undefined) => level !== undefined && levels?.includes(level);
+    const model: ModelOption = {
+      ...rest,
+      ...(still(usual) && { defaultEffort: usual }),
+      ...o,
+      label: known?.label ?? o.label,
+      ...(still(start) && { effort: start }),
+    };
+    out.push(model);
+    for (const h of hand) {
+      if (h.id === o.id || base(h.id) !== o.id || own.some((x) => x.id === h.id)) continue;
+      out.push(h.label === model.label ? { ...h, label: `${h.label} (1M)` } : h);
+    }
+  }
+  const foreign = (m: ModelOption) =>
+    backend === "claude" ? !m.id.startsWith("claude-") : m.id.endsWith("/default");
+  for (const h of hand) if (foreign(h) && !out.some((m) => m.id === h.id)) out.push(h);
+  return out;
+}
+
+// The picker's list.
+export function modelOptions(): ModelOption[] {
+  if (merged) return merged;
+  const backends = [...new Set(MODEL_OPTIONS.map((m) => m.backend))];
+  merged = backends.flatMap((backend) => {
+    const own = offered.get(backend);
+    return own ? backendModels(backend, own) : MODEL_OPTIONS.filter((m) => m.backend === backend);
+  });
+  return merged;
+}
+
 export function findModelOption(modelId: string): ModelOption | undefined {
-  const base = modelId.replace(/\[1m\]$/, "");
-  for (const list of [MODEL_OPTIONS, LEGACY_MODELS]) {
-    const hit = list.find((m) => m.id === modelId) ?? list.find((m) => m.id === base);
+  for (const list of [modelOptions(), MODEL_OPTIONS, LEGACY_MODELS]) {
+    const hit = list.find((m) => m.id === modelId) ?? list.find((m) => m.id === base(modelId));
     if (hit) return hit;
   }
   return undefined;
+}
+
+// Claude's own list (the SDK's supportedModels): its aliases ("default",
+// "opus") by the id they resolve to, once each.
+export function claudeOffer(
+  infos: Array<{
+    value: string;
+    resolvedModel?: string;
+    displayName: string;
+    supportedEffortLevels?: string[];
+    supportsFastMode?: boolean;
+  }>,
+): ModelOption[] {
+  const out = new Map<string, ModelOption>();
+  for (const info of infos) {
+    const id = info.resolvedModel ?? info.value;
+    if (!id.startsWith("claude-") || out.has(id)) continue;
+    // "Default (recommended)" names the choice, not the model.
+    if (info.value === "default" && infos.some((i) => i !== info && i.resolvedModel === id)) {
+      continue;
+    }
+    out.set(id, {
+      id,
+      label: `Claude ${info.displayName}`,
+      backend: "claude",
+      effortLevels: info.supportedEffortLevels ?? [],
+      fast: Boolean(info.supportsFastMode),
+    });
+  }
+  return [...out.values()];
+}
+
+// Codex's own list (the app-server's model/list), without the models it
+// marks hidden.
+export function codexOffer(
+  models: Array<{
+    id: string;
+    displayName: string;
+    hidden?: boolean;
+    supportedReasoningEfforts?: Array<{ reasoningEffort: string }>;
+    defaultReasoningEffort?: string;
+    serviceTiers?: Array<{ id: string }> | null;
+  }>,
+): ModelOption[] {
+  return models
+    .filter((m) => !m.hidden)
+    .map((m) => ({
+      id: m.id,
+      label: m.displayName,
+      backend: "codex" as const,
+      effortLevels: (m.supportedReasoningEfforts ?? []).map((e) => e.reasoningEffort),
+      ...(m.defaultReasoningEffort && { defaultEffort: m.defaultReasoningEffort }),
+      ...(m.serviceTiers?.some((t) => t.id === CODEX_FAST) && { fastTier: CODEX_FAST }),
+    }));
+}
+
+// An ACP agent's model option: the ids it takes, under the panel's prefix.
+// The agent lists effort levels only for the model the option stands at
+// (`current`); those heard for the others, at an earlier session, are kept.
+export function acpOffer(
+  backend: Backend,
+  values: Array<{ value: string; name?: string }>,
+  idOf: (value: string) => string = (v) => v,
+  current?: { value?: string; levels: string[] },
+): ModelOption[] {
+  const prefix = { agy: AGY_PREFIX, dsh: DSH_PREFIX, codebuddy: CODEBUDDY_PREFIX }[
+    backend as "agy" | "dsh" | "codebuddy"
+  ];
+  const before = offered.get(backend) ?? [];
+  return values.map((v) => {
+    const id = `${prefix}${idOf(v.value)}`;
+    const levels =
+      current?.value === v.value ? current.levels : before.find((m) => m.id === id)?.effortLevels;
+    return {
+      id,
+      label: v.name?.trim() || idOf(v.value),
+      backend,
+      ...(levels && { effortLevels: levels }),
+    };
+  });
 }
 
 // An id in neither list is a Claude model newer than both (tried with /model
@@ -430,7 +585,8 @@ export function supportsFastMode(modelId: string): boolean {
   const opt = findModelOption(modelId);
   if (!opt) return isNewClaude(modelId);
   if (opt.backend === "cursor") return Boolean(opt.cursorParams?.fast);
-  return opt.backend === "claude" ? opt.id.startsWith("claude-") : Boolean(opt.fastTier);
+  if (opt.backend !== "claude") return Boolean(opt.fastTier);
+  return opt.fast ?? opt.id.startsWith("claude-");
 }
 
 export function codexFastTier(modelId: string): string | null {

@@ -1,5 +1,7 @@
 import { EventEmitter } from "events";
+import * as fs from "fs";
 import * as os from "os";
+import * as path from "path";
 import { z } from "zod";
 import {
   ContextUsage,
@@ -31,7 +33,9 @@ import {
   codexContextWindow,
   codexFastTier,
   codexModelId,
+  codexOffer,
   defaultEffortForModel,
+  type ModelOption,
 } from "../config/presets";
 
 // The panel's tools reach Codex as client-defined tools of this namespace,
@@ -1027,6 +1031,48 @@ function commandText(item: Extract<ThreadItem, { type: "commandExecution" }>): s
 function changeList(changes: Array<{ path: string; kind: { type: string } }>): string {
   const mark = (t: string) => (t === "add" ? "+" : t === "delete" ? "-" : "~");
   return changes.map((c) => `${mark(c.kind.type)} ${c.path}`).join("\n");
+}
+
+// The models the account's codex offers, without a thread: model/list on a
+// short-lived app-server, as the limits are read. Null when it does not
+// answer, and where codex was never run: there is no login whose models to
+// list. Not asked on a session's own connection: a session writes only what
+// its recordings show.
+export async function readCodexModels(
+  env: NodeJS.ProcessEnv = process.env,
+  open: () => Transport | null = () =>
+    CodexSession.hooks?.transport ? null : spawnAppServer({ cwd: os.tmpdir(), env }),
+): Promise<ModelOption[] | null> {
+  const home = env.CODEX_HOME ?? path.join(env.HOME ?? os.homedir(), ".codex");
+  if (!fs.existsSync(home)) return null;
+  let client: AppServerClient | null = null;
+  const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 20_000).unref());
+  const read = async () => {
+    const transport = open();
+    if (!transport) return null;
+    client = new AppServerClient(transport, {
+      notification: () => {},
+      request: () => Promise.reject(new Error("not answered")),
+      close: () => {},
+    });
+    await client.initialize();
+    const all: Parameters<typeof codexOffer>[0] = [];
+    let cursor: string | null = null;
+    do {
+      const page: { data: Parameters<typeof codexOffer>[0]; nextCursor?: string | null } =
+        await client.request("model/list", { cursor, includeHidden: false });
+      all.push(...page.data);
+      cursor = page.nextCursor ?? null;
+    } while (cursor);
+    return codexOffer(all);
+  };
+  try {
+    return await Promise.race([read(), timeout]);
+  } catch {
+    return null;
+  } finally {
+    (client as AppServerClient | null)?.close();
+  }
 }
 
 // The account's Codex limits without a turn: account/rateLimits/read on a

@@ -757,3 +757,26 @@ describe("history pages", () => {
     expect(w.messages).toEqual([]);
   });
 });
+
+describe("the model list", () => {
+  beforeEach(() => {
+    FakeSocket.instances = [];
+    vi.stubGlobal("WebSocket", FakeSocket);
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("is replaced when a backend says what it offers now", () => {
+    const sol = { id: "gpt-5.6-sol", label: "GPT-5.6 Sol", backend: "codex" };
+    const { result } = renderHook(() => useServer());
+    const ws = FakeSocket.instances.at(-1)!;
+    act(() => {
+      ws.open();
+      ws.receive({ ...init, config: { ...init.config, models: [sol] } });
+    });
+    expect(result.current.models).toEqual([sol]);
+
+    const next = [{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol", backend: "codex" }];
+    act(() => ws.receive({ type: "models", models: next }));
+    expect(result.current.models).toEqual(next);
+  });
+});

@@ -1,11 +1,25 @@
 ---
 name: add-model
-description: Add or rename a Claude, Codex, Cursor, agy, dsh or CodeBuddy model in agent-team — presets entry, verifying the binary the server actually runs supports it, SDK/CLI bumps, smoke tests. Read BEFORE editing service/src/config/presets.ts.
+description: Add or rename a Claude, Codex, Cursor, agy, dsh or CodeBuddy model in agent-team — where the picker's list comes from (the backends themselves, over a hand-kept list), presets entry, verifying the binary the server actually runs supports it, SDK/CLI bumps, smoke tests. Read BEFORE editing service/src/config/presets.ts.
 ---
 
 # Adding a model
 
-`MODEL_OPTIONS` in `service/src/config/presets.ts` only populates the picker. Whether the model _works_ depends on the binary the server spawns (Claude, Codex: they resolve it in opposite ways) or on the account's catalog (Cursor, agy). The first two have burned a deploy before: the option appeared and every session failed.
+## Where the picker's list comes from
+
+Each backend says what it offers, and that is the picker (`modelOptions()` in `service/src/config/presets.ts`); the list kept by hand there (`MODEL_OPTIONS`) is the picker only for a backend not heard from yet, and for Cursor, which is not asked.
+
+- **Claude**: `readClaudeModels` (`session/claude.ts`), the SDK's `supportedModels()` on a query that is sent no prompt. Aliases (`default`, `opus`, `fable`, …) are listed by the id they resolve to, once each; a model comes with its effort levels and whether it has Fast mode.
+- **Codex**: `readCodexModels` (`session/codex.ts`), `model/list` on a short-lived app-server, without the models it marks hidden; a model comes with its effort levels, its default effort and its service tiers. Never on a session's own connection: the snap player lets a session write only what its recording shows.
+- **agy, dsh, CodeBuddy**: the `model` option of a session's `configOptions` (`noteConfig` in `session/agy.ts` and `session/acp-agent.ts`), every time one comes. The option lists every model but the effort levels only of the model it stands at, so a model has levels once a session ran on it (`acpOffer` keeps those heard before).
+
+The server asks Claude and Codex at its start and every six hours (`Server.refreshModels`; not where the CLI has no home directory, not in a test), keeps each backend's last answer in `settings.json` (`RuntimeSettings.models`) and sends every client a `models` message when one changes.
+
+What the hand-kept entry of the same id adds to an offered model (`backendModels`): its label, the effort a new agent starts at (`effort`, kept only while the backend lists that level; likewise `defaultEffort` where the backend names none), the context window, Cursor's parameters. Hand-kept entries that stay in the picker whatever the backend lists: the `[1m]` variant of a model it offers, the models a configured provider serves through the Claude CLI (ids not starting `claude-`), and a CLI's own default (`codebuddy/default`). A hand-kept model the backend no longer lists leaves the picker and is still found by `findModelOption`, so agents on it keep their settings.
+
+So a new model of a backend that is asked needs no entry to appear. Add one when it needs what the backend does not say: a better label, a starting effort, a `[1m]` variant, or to be offered before the backend was heard from. `service/tests/unit/offered-models.json` holds real answers of both CLIs (their versions in it) for the merge tests; replace it when the shape of an answer changes.
+
+Whether a model _works_ still depends on the binary the server spawns (Claude, Codex: they resolve it in opposite ways) or on the account's catalog (Cursor, agy). The first two have burned a deploy before: the option appeared and every session failed.
 
 ## Claude
 
@@ -70,7 +84,7 @@ npm run smoke:cursor -- cursor/grok-4.7 high       # events, report_progress cal
 
 The user's own `agy` (Antigravity CLI, `~/.local/bin`, updates itself) on their Google AI Ultra login; the server spawns `agy acp`. What it offers comes from `session/new`, which calls no model: its `configOptions` list the `model` values and each model's `thought_level` values (also as combined ids in `models.availableModels`, e.g. `gemini-4-carbon-high`). Read them with a probe that sends `initialize` and `session/new` only (no prompt), in an empty temp folder.
 
-The preset: id `agy/<model value>`, `backend: "agy"`, `effortLevels` = its thought levels, `defaultEffort` = agy's default (medium), `effort` for a fresh agent when it should differ. Only Gemini is listed (decision d2 on the board: agy's Claude and GPT-OSS pool are left out until the user says otherwise).
+The preset: id `agy/<model value>`, `backend: "agy"`, `effortLevels` = its thought levels, `defaultEffort` = agy's default (medium), `effort` for a fresh agent when it should differ. The hand-kept list has only Gemini; once an agy session has started, the picker has all agy lists, its Claude, GPT-OSS and Orchestrator entries too.
 
 Smoke test, one real session through `AgySession` in a fresh temp folder, panel tools included (spends Gemini quota: `pgrep -a agy` first, never alongside another agy run):
 
@@ -100,8 +114,8 @@ npm run smoke:codebuddy -- codebuddy/default       # without a login: the sign-i
 
 ## Retiring a model
 
-The picker lists only current models. A model dropped from `MODEL_OPTIONS` moves to `LEGACY_MODELS` (same file): agents still on it keep their effort levels and thinking settings, and move with `/model <id>` (or the model menu in the Agents panel) — the session resumes on the new model with its history. An id in neither list is treated as a newer Claude model (fast mode, adaptive thinking), a `cursor/` one as a Cursor model without parameters, an `agy/` one as an agy model without thought levels, a `dsh/` or `codebuddy/` one likewise without efforts, so a just-released model can be tried with `/model` before its preset exists; the CLI rejects ids it does not know on the next turn.
+A model its backend stops listing leaves the picker by itself. A model dropped from `MODEL_OPTIONS` moves to `LEGACY_MODELS` (same file): agents still on it keep their effort levels and thinking settings, and move with `/model <id>` (or the model menu in the Agents panel) — the session resumes on the new model with its history. An id in neither list is treated as a newer Claude model (fast mode, adaptive thinking), a `cursor/` one as a Cursor model without parameters, an `agy/` one as an agy model without thought levels, a `dsh/` or `codebuddy/` one likewise without efforts, so a just-released model can be tried with `/model` before its preset exists; the CLI rejects ids it does not know on the next turn.
 
 ## Tests
 
-`service/tests/unit/presets.test.ts` covers the helper functions (`backendForModel`, `codexModelId`, `codexContextWindow`, `supportsFastMode`, `defaultEffortForModel`); `cursor-session.test.ts` covers `cursorModel`. Add the new id to whichever cases enumerate models. Restart is a separate, user-approved step (deploy skill).
+`service/tests/unit/presets.test.ts` covers the helper functions (`backendForModel`, `codexModelId`, `codexContextWindow`, `supportsFastMode`, `defaultEffortForModel`); `offered-models.test.ts` covers what a backend's own list does to the picker, `server-models.test.ts` its way to the clients and to `settings.json`; `cursor-session.test.ts` covers `cursorModel`. Add the new id to whichever cases enumerate models. Restart is a separate, user-approved step (deploy skill).

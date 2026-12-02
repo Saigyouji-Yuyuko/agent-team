@@ -230,13 +230,24 @@ boards, debug snapshots) lives under `.agent-team/` in the base directory.
 
 ## Available models
 
-The model list is maintained by hand in
-[`service/src/config/presets.ts`](service/src/config/presets.ts) — ids, labels, backend,
-which reasoning-effort levels each one accepts, the default effort, for
-Codex the context window and fast service tier, and for Cursor the model
-parameters effort and fast mode are sent as. Adding a model means adding
-an entry there **and** making sure the CLI on your `PATH` is new enough to
-know the id.
+The picker lists what each backend itself offers. Claude and Codex are
+asked when the server starts and every six hours after (the CLI's own model
+list, from a short-lived process that runs no turn; only where that CLI was
+ever run on the machine), agy, dsh and CodeBuddy say theirs whenever one of
+their sessions starts (the session's model option, with the effort levels
+of the model it runs on). The last answer of each is kept in
+`.agent-team/cache/settings.json`, so a restart starts from it. Updating a
+CLI, or a change in what the account is served, shows up without a change
+here.
+
+[`service/src/config/presets.ts`](service/src/config/presets.ts) holds a
+list kept by hand next to that: what a backend lists until it was first
+heard from (and all there is for Cursor, which is not asked), and what no
+backend says of a model: a label, the effort a new agent starts at, for
+Codex the context window, for Cursor the model parameters effort and fast
+mode are sent as, the `[1m]` ids, and the models a configured provider
+serves through the Claude CLI. A model there that the backend no longer
+lists leaves the picker; agents still on it keep their settings.
 
 A `[1m]` suffix selects the large context window: for Claude it is part of
 the model id the CLI accepts; for Codex (`gpt-6-astra[1m]`, `gpt-5.6-*[1m]`)
@@ -288,7 +299,7 @@ service/src/     Node server
                  acp-agent.ts for dsh.ts and codebuddy.ts)
   workspace/     message list, event aggregation, persistence, search
   project/       project leads, worker sessions, objectives, the panel's MCP tools
-  config/        config.toml, agent + model lists (presets.ts, hand-maintained)
+  config/        config.toml, agent presets, the models (presets.ts: what the backends offer + a hand-kept list)
   repo/          git status, PR lookups, directory completion
 webview/src/     React UI (Vite)
   state/         WebSocket client and client-side aggregation

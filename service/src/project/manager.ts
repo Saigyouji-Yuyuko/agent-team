@@ -1,7 +1,7 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { AGENT_PRESETS, MODEL_OPTIONS, effortLevelsForModel } from "../config/presets";
+import { AGENT_PRESETS, effortLevelsForModel, modelOptions } from "../config/presets";
 import { resolveWorkspacePath } from "../repo/dirs";
 import { gitCommitsSince, gitHead, gitStatus, gitWorktrees, repositoryRoot } from "../repo/git";
 import type { EntryInfo, EntryKind, SessionRow, SqlValue } from "../workspace/history-index";
@@ -1953,9 +1953,11 @@ function fromLead(m: { from?: MessageOrigin }, lead: Workspace | undefined): boo
 }
 
 // The models a project's lead and the workers it starts may run on: every
-// backend's session takes the panel's tools.
+// backend's session takes the panel's tools. The model a lead runs on when
+// none is named stays one of them, whatever its CLI lists.
 function panelModels(): string[] {
-  return MODEL_OPTIONS.map((m) => m.id);
+  const ids = modelOptions().map((m) => m.id);
+  return ids.includes(LEAD_MODEL) ? ids : [LEAD_MODEL, ...ids];
 }
 
 function taskLine(t: Task): string {

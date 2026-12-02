@@ -22,7 +22,7 @@ import {
 } from "./acp";
 import { PanelMcpSocket, type StdioServer } from "./panel-mcp";
 import type { PanelToolset } from "../project/tools";
-import { defaultEffortForModel } from "../config/presets";
+import { acpOffer, defaultEffortForModel, setOfferedModels, type Backend } from "../config/presets";
 
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" ? (v as Obj) : {});
@@ -37,6 +37,8 @@ export interface AcpAgent {
   // The model as the agent's model option takes it, among the values it
   // offers; none leaves the agent's own choice.
   modelValue(model: string, offered: string[]): string | undefined;
+  // The model id in a value of the model option, where it is not the value.
+  modelId?: (value: string) => string;
   // A resume's error saying the agent no longer has the conversation.
   lost?: RegExp;
   // A resume's error saying another process still holds the conversation.
@@ -342,7 +344,21 @@ export class AcpAgentSession extends EventEmitter {
   }
 
   private noteConfig(options: ConfigOption[] | undefined): void {
-    if (options?.length) this.options = options;
+    if (!options?.length) return;
+    this.options = options;
+    // The models the agent offers are the picker's list for it.
+    const model = this.option("model", "model");
+    const choices = model ? optionChoices(model) : [];
+    if (!model || !choices.length) return;
+    const effort = this.option("thought_level", "thought_level", "reasoning_effort");
+    const backend = this.agent.name as Backend;
+    setOfferedModels(
+      backend,
+      acpOffer(backend, choices, this.agent.modelId, {
+        value: model.currentValue,
+        levels: effort ? optionValues(effort) : [],
+      }),
+    );
   }
 
   private option(category: string, ...ids: string[]): ConfigOption | undefined {
@@ -673,14 +689,19 @@ export class AcpAgentSession extends EventEmitter {
   }
 }
 
-// A select option's values; an agent may list them in named groups.
-function optionValues(option: ConfigOption): string[] {
-  const flat = (list: unknown): string[] =>
+// A select option's choices; an agent may list them in named groups.
+export function optionChoices(option: ConfigOption): Array<{ value: string; name?: string }> {
+  const flat = (list: unknown): Array<{ value: string; name?: string }> =>
     (Array.isArray(list) ? list : []).flatMap((o) => {
       const entry = obj(o);
-      return Array.isArray(entry.options) ? flat(entry.options) : [str(entry.value)];
+      if (Array.isArray(entry.options)) return flat(entry.options);
+      return [{ value: str(entry.value), ...(str(entry.name) && { name: str(entry.name) }) }];
     });
-  return flat(option.options).filter(Boolean);
+  return flat(option.options).filter((c) => c.value);
+}
+
+function optionValues(option: ConfigOption): string[] {
+  return optionChoices(option).map((c) => c.value);
 }
 
 function resultText(u: ToolCall): string {

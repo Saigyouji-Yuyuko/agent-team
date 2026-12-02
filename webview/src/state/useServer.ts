@@ -947,6 +947,12 @@ export function useServer() {
           setDefaultAccountState((msg.account as string | null) ?? null);
           break;
 
+        // A backend said what it offers now: its CLI was updated, or its
+        // first session started.
+        case "models":
+          setModels(msg.models as ModelOption[]);
+          break;
+
         case "search_results":
           setSearchResults({ query: msg.query as string, hits: msg.hits as SearchHit[] });
           break;

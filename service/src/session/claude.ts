@@ -1,5 +1,13 @@
 import { EventEmitter } from "events";
-import { supportsAdaptiveThinking, type Backend } from "../config/presets";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import {
+  claudeOffer,
+  supportsAdaptiveThinking,
+  type Backend,
+  type ModelOption,
+} from "../config/presets";
 import { ownExecutable } from "./executables";
 import type { PanelToolset } from "../project/tools";
 import type {
@@ -2174,5 +2182,53 @@ function formatPanelTool(tool: string, input: Record<string, unknown>): string {
       return Object.keys(input).length
         ? `${head}\n${fenced(JSON.stringify(input, null, 2), "json")}`
         : head;
+  }
+}
+
+// The models the user's claude offers (its /model list), from a process
+// that is sent no prompt: no turn runs. Null when it does not answer, and
+// where claude was never run: there is no login whose models to list.
+export async function readClaudeModels(
+  env: NodeJS.ProcessEnv = process.env,
+  load: () => Promise<Pick<SdkModule, "query">> | null = () =>
+    ClaudeSession.sdk || process.env.VITEST ? null : import("@anthropic-ai/claude-agent-sdk"),
+): Promise<ModelOption[] | null> {
+  const home = env.CLAUDE_CONFIG_DIR ?? path.join(env.HOME ?? os.homedir(), ".claude");
+  const loading = fs.existsSync(home) ? load() : null;
+  if (!loading) return null;
+  let release = () => {};
+  const idle = new Promise<void>((resolve) => (release = resolve));
+  // The prompt stream stays open and empty until the list is read.
+  async function* nothing(): AsyncGenerator<never> {
+    await idle;
+  }
+  let query: { supportedModels(): Promise<Parameters<typeof claudeOffer>[0]>; close?(): void };
+  try {
+    const executable = ownExecutable("claude");
+    query = (await loading).query({
+      prompt: nothing(),
+      options: {
+        cwd: os.tmpdir(),
+        env,
+        settingSources: [],
+        ...(executable && { pathToClaudeCodeExecutable: executable }),
+      },
+    });
+  } catch {
+    return null;
+  }
+  const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 30_000).unref());
+  try {
+    const infos = await Promise.race([query.supportedModels(), timeout]);
+    return infos ? claudeOffer(infos) : null;
+  } catch {
+    return null;
+  } finally {
+    release();
+    try {
+      query.close?.();
+    } catch {
+      // already gone
+    }
   }
 }

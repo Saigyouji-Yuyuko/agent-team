@@ -7,6 +7,7 @@ import { ProjectStore } from "../../src/project/store";
 import { leadToolset, workerToolset, type PanelApi } from "../../src/project/tools";
 import { SETTLE_MS, START_SPACING_MS, awaitsUser } from "../../src/project/manager";
 import { MCP_TEXT_LIMIT } from "../../src/session/claude";
+import { setOfferedModels } from "../../src/config/presets";
 import { Workspace } from "../../src/workspace/workspace";
 import { historyOf, saveIndex, saveWorkspace, loadAll } from "../../src/workspace/state";
 import { summarizeMessages } from "../../src/workspace/summary";
@@ -440,6 +441,33 @@ describe("ProjectManager", () => {
     await call(lead, "start_session", { title: "c", cwd: "wt", task: "t", model: "gpt-5.5" });
     const codex = [...workspaces.values()].filter((w) => w.projectLink?.role === "worker")[1];
     expect([...codex.agents.values()][0].info.model).toBe("gpt-5.5");
+  });
+
+  it("takes the models a backend says it offers, and still starts a lead where its CLI lists another", () => {
+    const { manager, root, workspaces } = setup();
+    const model = (id: string) => [...workspaces.get(id)!.agents.values()][0].info.model;
+    const at = (name: string) => {
+      const dir = path.join(root, "..", name);
+      fs.mkdirSync(dir, { recursive: true });
+      return dir;
+    };
+    try {
+      setOfferedModels("codex", [{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol", backend: "codex" }]);
+      setOfferedModels("claude", [
+        { id: "claude-opus-6", label: "Claude Opus 6", backend: "claude" },
+      ]);
+      expect(model(manager.create("sol", at("sol"), "gpt-6.2-sol").leadWorkspaceId!)).toBe(
+        "gpt-6.2-sol",
+      );
+      // Gone from codex's list: no new lead on it.
+      expect(() => manager.create("x", at("x"), "gpt-5.5")).toThrow(
+        "Unknown model for a lead: gpt-5.5",
+      );
+      expect(model(manager.create("plain", at("plain")).leadWorkspaceId!)).toBe("claude-opus-5-5");
+    } finally {
+      setOfferedModels("codex", []);
+      setOfferedModels("claude", []);
+    }
   });
 
   it("refuses bad input before creating anything", async () => {

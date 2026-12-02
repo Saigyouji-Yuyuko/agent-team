@@ -12,10 +12,11 @@ import type { GitInfo, PrInfo } from "../repo/git";
 import { HostSessionHandle, HostRegistry } from "../session/host";
 import type { RateLimitSnapshot } from "../session/codex-rpc";
 import {
-  MODEL_OPTIONS,
   backendForModel,
   defaultEffortForModel,
   effortLevelsForModel,
+  findModelOption,
+  modelOptions,
   supportsFastMode,
 } from "../config/presets";
 
@@ -1134,8 +1135,8 @@ export class Workspace {
   private handleModelCommand(arg: string, agent: AgentEntry): string {
     const { name, model: current } = agent.info;
     const backend = backendForModel(current);
-    const choices = MODEL_OPTIONS.filter((m) => m.backend === backend);
-    const label = (id: string) => MODEL_OPTIONS.find((m) => m.id === id)?.label ?? id;
+    const choices = modelOptions().filter((m) => m.backend === backend);
+    const label = (id: string) => findModelOption(id)?.label ?? id;
     if (!arg) {
       return [
         `**${name}** runs on **${label(current)}** (\`${current}\`).`,
@@ -1171,7 +1172,7 @@ export class Workspace {
     agent.session.setProviderEnv?.(this.cb?.sessionEnv?.(next, agent.info.account));
     agent.info.model = next;
     this.cb?.onAgentUpdated?.(this.id, this.agentInfo(agent));
-    const known = MODEL_OPTIONS.some((m) => m.id === next);
+    const known = modelOptions().some((m) => m.id === next);
     return [
       `**${name}** moves from ${label(current)} to **${label(next)}**; the conversation carries over. ${this.appliesWhen(agent)}`,
       ...(known

@@ -1,6 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { HookInput, Options, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
-import { ClaudeSession, StreamEvent } from "../../src/session/claude";
+import * as fs from "fs";
+import * as os from "os";
+import * as path from "path";
+import { ClaudeSession, StreamEvent, readClaudeModels } from "../../src/session/claude";
 import { HostRegistry, LocalHost } from "../../src/session/host";
 import { Workspace } from "../../src/workspace/workspace";
 import {
@@ -2530,5 +2533,97 @@ describe("panel tools a subagent may not call", () => {
       preset: "claude_code",
       append: expect.stringContaining("ScheduleWakeup is not only for /loop") as string,
     });
+  });
+});
+
+describe("the models claude offers", () => {
+  const listed = [
+    {
+      value: "default",
+      resolvedModel: "claude-opus-5-5",
+      displayName: "Default (recommended)",
+      supportedEffortLevels: ["low", "high"],
+      supportsFastMode: true,
+    },
+    {
+      value: "opus",
+      resolvedModel: "claude-opus-5-5",
+      displayName: "Opus 5.5",
+      supportedEffortLevels: ["low", "high"],
+      supportsFastMode: true,
+    },
+    { value: "haiku", resolvedModel: "claude-haiku-5-5", displayName: "Haiku 5.5" },
+  ];
+  let home: string;
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "agent-team-claude-home-"));
+    process.env.AGENT_TEAM_CLAUDE_EXECUTABLE = "/opt/claude";
+  });
+  afterEach(() => {
+    delete process.env.AGENT_TEAM_CLAUDE_EXECUTABLE;
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  // An SDK whose query answers supportedModels, noting what it was started
+  // with and whether its prompt stream gave anything before it was closed.
+  function sdk(models: () => Promise<unknown>) {
+    const seen = { options: [] as Options[], prompted: 0, closed: 0 };
+    const load = () =>
+      Promise.resolve({
+        query: ({ prompt, options }: { prompt: AsyncIterable<unknown>; options: Options }) => {
+          seen.options.push(options);
+          void (async () => {
+            for await (const _ of prompt) seen.prompted++;
+          })();
+          return { supportedModels: models, close: () => seen.closed++ } as unknown as Query;
+        },
+      });
+    return { seen, load: load as unknown as Parameters<typeof readClaudeModels>[1] };
+  }
+
+  it("asks the user's claude in a process that is sent no prompt, and closes it", async () => {
+    const { seen, load } = sdk(() => Promise.resolve(listed));
+    const env = { CLAUDE_CONFIG_DIR: home };
+    expect(await readClaudeModels(env, load)).toEqual([
+      {
+        id: "claude-opus-5-5",
+        label: "Claude Opus 5.5",
+        backend: "claude",
+        effortLevels: ["low", "high"],
+        fast: true,
+      },
+      {
+        id: "claude-haiku-5-5",
+        label: "Claude Haiku 5.5",
+        backend: "claude",
+        effortLevels: [],
+        fast: false,
+      },
+    ]);
+    expect(seen.options).toEqual([
+      { cwd: os.tmpdir(), env, settingSources: [], pathToClaudeCodeExecutable: "/opt/claude" },
+    ]);
+    await new Promise((r) => setImmediate(r));
+    expect(seen).toMatchObject({ prompted: 0, closed: 1 });
+  });
+
+  it("starts nothing where claude was never run, nor in a test", async () => {
+    const { seen, load } = sdk(() => Promise.resolve(listed));
+    expect(await readClaudeModels({ CLAUDE_CONFIG_DIR: path.join(home, "none") }, load)).toBeNull();
+    expect(await readClaudeModels({ HOME: home }, load)).toBeNull();
+    expect(seen.options).toEqual([]);
+    // A home under HOME counts; the SDK of a test's sessions is not asked.
+    fs.mkdirSync(path.join(home, ".claude"));
+    expect((await readClaudeModels({ HOME: home }, load))?.map((m) => m.id)).toEqual([
+      "claude-opus-5-5",
+      "claude-haiku-5-5",
+    ]);
+    expect(await readClaudeModels({ HOME: home })).toBeNull();
+  });
+
+  it("has no list, and leaves no process, when claude does not answer", async () => {
+    const failing = sdk(() => Promise.reject(new Error("exited")));
+    expect(await readClaudeModels({ CLAUDE_CONFIG_DIR: home }, failing.load)).toBeNull();
+    expect(failing.seen.closed).toBe(1);
   });
 });

@@ -9,6 +9,12 @@ import { HostRegistry, LocalHost } from "../../src/session/host";
 import { Workspace } from "../../src/workspace/workspace";
 import type { RpcMessage, Transport } from "../../src/session/codex-rpc";
 import type { StreamEvent } from "../../src/session/claude";
+import {
+  effortLevelsForModel,
+  findModelOption,
+  modelOptions,
+  setOfferedModels,
+} from "../../src/config/presets";
 
 type Params = Record<string, unknown>;
 type Update = Record<string, unknown>;
@@ -176,6 +182,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   AgySession.hooks = null;
+  setOfferedModels("agy", []);
 });
 
 function session(model = "agy/gemini-3.8-flash", effort: string | undefined = "low") {
@@ -1992,5 +1999,68 @@ describe("the workspace and an agy agent's tasks", () => {
     fake.turn([agent("two")]);
     await sleep(30);
     ws.dispose();
+  });
+});
+
+describe("the models agy offers", () => {
+  const listed = () =>
+    modelOptions()
+      .filter((m) => m.backend === "agy")
+      .map((m) => m.id);
+  // As agy 1.5 lists them at session/new: every model, and the thought
+  // levels of the one the session stands at.
+  const offered = (model: string, levels: string[]) => [
+    {
+      id: "model",
+      category: "model",
+      currentValue: model,
+      options: [
+        { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+        { value: "gemini-pro-orchestrator", name: "Orchestrator (Carbon)" },
+        { value: "claude-opus-5-5", name: "Claude Opus 5.5" },
+      ],
+    },
+    {
+      id: "thought_level",
+      category: "thought_level",
+      currentValue: "high",
+      options: levels.map((value) => ({ value })),
+    },
+  ];
+
+  it("lists them for the picker as its session does, a model's levels once a session ran on it", async () => {
+    fake.handlers["session/new"] = () => ({
+      sessionId: "s1",
+      configOptions: offered("gemini-4-neon", ["low", "medium", "high", "xhigh"]),
+    });
+    fake.handlers["session/set_config_option"] = (p) => ({
+      configOptions:
+        p.configId === "model"
+          ? offered(p.value as string, ["low", "high"])
+          : offered("gemini-pro-orchestrator", ["low", "high"]),
+    });
+    expect(listed()).toContain("agy/gemini-3.8-flash");
+    const { s } = session("agy/gemini-pro-orchestrator", undefined);
+    void s.send("hi");
+    await flush();
+    expect(listed()).toEqual([
+      "agy/gemini-4-neon",
+      "agy/gemini-pro-orchestrator",
+      "agy/claude-opus-5-5",
+    ]);
+    // agy's own Claude is not the Claude CLI's.
+    expect(findModelOption("agy/claude-opus-5-5")).toMatchObject({
+      label: "Claude Opus 5.5",
+      backend: "agy",
+    });
+    expect(findModelOption("claude-opus-5-5")?.backend).toBe("claude");
+    expect(findModelOption("agy/gemini-pro-orchestrator")).toEqual({
+      id: "agy/gemini-pro-orchestrator",
+      label: "Orchestrator (Carbon)",
+      backend: "agy",
+      effortLevels: ["low", "high"],
+    });
+    expect(effortLevelsForModel("agy/gemini-4-neon")).toEqual(["low", "medium", "high", "xhigh"]);
+    expect(effortLevelsForModel("agy/claude-opus-5-5")).toEqual([]);
   });
 });

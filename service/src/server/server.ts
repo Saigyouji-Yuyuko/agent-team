@@ -30,11 +30,17 @@ import {
 import { loadConfig, AppConfig, effectiveAccount, pickFailoverAccount } from "../config/config";
 import {
   AGENT_PRESETS,
-  MODEL_OPTIONS,
   backendForModel,
   effortLevelsForModel,
+  findModelOption,
+  modelOptions,
+  offeredModels,
+  onModelsChanged,
+  setOfferedModels,
+  type Backend,
 } from "../config/presets";
-import { CommandInfo, StreamEvent } from "../session/claude";
+import { CommandInfo, StreamEvent, readClaudeModels } from "../session/claude";
+import { readCodexModels } from "../session/codex";
 import { HostRegistry, LocalHost } from "../session/host";
 import { describeExecutables, setExecutables } from "../session/executables";
 import { shippedCodex } from "../session/codex-rpc";
@@ -64,6 +70,9 @@ const execFileAsync = promisify(execFile);
 // Protocol-level ping cadence; a client that misses one round is dropped.
 const HEARTBEAT_INTERVAL_MS = 30_000;
 
+// How often the CLIs are asked again for the models they offer.
+const MODELS_REFRESH_MS = 6 * 3600_000;
+
 export class Server {
   private httpServer: http.Server;
   // The port it listens on, once it does: the one the system chose for 0.
@@ -81,6 +90,8 @@ export class Server {
   private uploadsDir: string;
   private hostRegistry: HostRegistry;
   private quotaTimer: ReturnType<typeof setInterval> | null = null;
+  private modelsTimer: ReturnType<typeof setInterval> | null = null;
+  private modelsOff: () => void = () => {};
   private defaultAccount: string | null = null;
   private retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   // What a start still has to set going: carry-ons and queued messages.
@@ -116,6 +127,15 @@ export class Server {
     // turn; until then (and forever on codex-only teams) the list would be
     // empty, so start from the last one seen.
     this.commands = mergeLocalCommands(settings.commands ?? []);
+    // The models each backend offered when last heard from, till it says
+    // again: its own list at this start, or its next session's.
+    for (const [backend, models] of Object.entries(settings.models ?? {})) {
+      setOfferedModels(backend as Backend, models);
+    }
+    this.modelsOff = onModelsChanged(() => {
+      this.updateSettings({ models: offeredModels() });
+      this.broadcastUI({ type: "models", models: this.models() });
+    });
     this.hostRegistry = this.initHosts();
     this.auth = new Auth(() => this.config.auth);
     this.quota = new QuotaMonitor(
@@ -165,6 +185,11 @@ export class Server {
     }, 3000);
     void this.git.scan();
     this.quotaTimer = setInterval(() => this.refreshQuotaIfStale(), 60_000);
+    // Each asks its CLI in a short-lived process of its own: not in a test.
+    if (!process.env.VITEST) {
+      void this.refreshModels();
+      this.modelsTimer = setInterval(() => void this.refreshModels(), MODELS_REFRESH_MS);
+    }
     this.sweepArchives();
     this.archiveTimer = setInterval(() => this.sweepArchives(), 3600_000);
 
@@ -213,6 +238,21 @@ export class Server {
   private broadcastSystemStatus(): void {
     if (this.uiClients.size === 0) return;
     this.broadcastUI(this.getSystemStatus());
+  }
+
+  // The picker's list, each model with the effort levels /effort and
+  // add_agent accept for it.
+  private models() {
+    return modelOptions().map((m) => ({ ...m, effortLevels: effortLevelsForModel(m.id) }));
+  }
+
+  // What the user's claude and codex offer now: they are updated, and the
+  // account's catalog moves, without the panel hearing of it. The ACP
+  // agents say theirs as each session starts (their model option).
+  private async refreshModels(): Promise<void> {
+    const [claude, codex] = await Promise.all([readClaudeModels(), readCodexModels()]);
+    if (claude?.length) setOfferedModels("claude", claude);
+    if (codex?.length) setOfferedModels("codex", codex);
   }
 
   // settings.json holds several independent values; patch rather than
@@ -281,7 +321,7 @@ export class Server {
         defaultAccount: this.defaultAccount,
         presets: AGENT_PRESETS,
         // Each with the effort levels /effort and add_agent accept for it.
-        models: MODEL_OPTIONS.map((m) => ({ ...m, effortLevels: effortLevelsForModel(m.id) })),
+        models: this.models(),
         commands: this.commands,
         hosts: this.config.hosts,
         archiveAfterDays: this.config.workspace.archive_after_days,
@@ -754,7 +794,7 @@ export class Server {
     account?: string,
     effort?: string,
   ): void {
-    const preset = MODEL_OPTIONS.find((m) => m.id === model);
+    const preset = findModelOption(model);
     const backend = backendForModel(model);
     const agent = workspace.addAgent(
       name,
@@ -1454,6 +1494,8 @@ systemctl --user restart agent-team-server
     if (this.branchTimer) clearInterval(this.branchTimer);
     if (this.archiveTimer) clearInterval(this.archiveTimer);
     if (this.quotaTimer) clearInterval(this.quotaTimer);
+    if (this.modelsTimer) clearInterval(this.modelsTimer);
+    this.modelsOff();
     // Turns cut short are saved as such.
     for (const ws of this.workspaces.values()) {
       try {
