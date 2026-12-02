@@ -325,6 +325,71 @@ describe("AgySession", () => {
     expect(s.isRunning).toBe(false);
   });
 
+  it("takes the first of two steered messages for untaken when agy answers it while the turn's prompt still runs", async () => {
+    const { s } = session();
+    const steered: string[] = [];
+    s.on("steered", (id: string) => steered.push(id));
+    void s.send("go");
+    await flush();
+    const open: Array<(r: unknown) => void> = [];
+    fake.handlers["session/prompt"] = () => new Promise((r) => open.push(r));
+    const first = s.steer("one", "m1");
+    const second = s.steer("two", "m2");
+    await flush();
+    open[0]({ stopReason: "end_turn" });
+    expect(await first).toBe(false);
+    // The other is no taker for it: the turn's own prompt runs on.
+    expect(steered).toEqual([]);
+    expect(s.isRunning).toBe(true);
+    s.abort();
+    expect(await second).toBe(false);
+  });
+
+  it("ends agy with a turn whose prompt fails while a steered message is on its way, which goes back to the queue", async () => {
+    const { s, events } = session();
+    const steered: string[] = [];
+    s.on("steered", (id: string) => steered.push(id));
+    void s.send("go");
+    await flush();
+    // An agy that leaves the running prompt open as another comes.
+    const running = fake.handlers["session/prompt"];
+    fake.handlers["session/prompt"] = () => new Promise(() => {});
+    const taken = s.steer("one", "m1");
+    await flush();
+    fake.handlers["session/prompt"] = running;
+    fake.fail("model unavailable");
+    // Not left for agy to run as a turn nobody follows.
+    expect(await taken).toBe(false);
+    await flush();
+    expect(steered).toEqual([]);
+    expect(events.filter((e) => e.kind === "error")).toHaveLength(1);
+    expect(s.isRunning).toBe(false);
+    void s.send("one");
+    await until(() => fake.connections === 2);
+    s.abort();
+  });
+
+  it("ends the turn on a prompt agy answers cancelled, a steered message on its way going back to the queue", async () => {
+    const { s, events } = session();
+    const steered: string[] = [];
+    s.on("steered", (id: string) => steered.push(id));
+    void s.send("go");
+    await flush();
+    // An agy that leaves the running prompt open as another comes.
+    const running = fake.handlers["session/prompt"];
+    fake.handlers["session/prompt"] = () => new Promise(() => {});
+    const taken = s.steer("one", "m1");
+    await flush();
+    fake.handlers["session/prompt"] = running;
+    expect(await s.interrupt()).toBe(true);
+    fake.end("cancelled");
+    expect(await taken).toBe(false);
+    await flush();
+    expect(steered).toEqual([]);
+    expect(events.filter((e) => e.kind === "result")).toMatchObject([{ interrupted: true }]);
+    expect(s.isRunning).toBe(false);
+  });
+
   it("resumes the conversation in a new process, and loads it when agy cannot resume it", async () => {
     const restored = AgySession.fromState({
       sessionId: "s1",
@@ -839,6 +904,91 @@ describe("AgySession on real timers", () => {
       await until(() => events.some((e) => e.kind === "result"));
       expect(s.isRunning).toBe(false);
       expect(fake.sent("session/prompt")).toHaveLength(1);
+      s.abort();
+    });
+
+    it("does not end the turn of a message steered in just after a model call left a command open", async () => {
+      const { s, events } = session();
+      void s.send("go");
+      await flush();
+      fake.update(used(10));
+      fake.update(command("c1", "sleep 5", "in_progress"));
+      fake.update(agent("started"));
+      fake.update(used(20));
+      expect(await s.steer("also say banana", "m1")).toBe(true);
+      // agy's model call for the message streams nothing until it is over.
+      await sleep(AGY_TIMINGS.heldMs * 3);
+      expect(events.some((e) => e.kind === "result")).toBe(false);
+      expect(s.isRunning).toBe(true);
+      fake.update(command("c1", "sleep 5", "completed", "x"));
+      fake.update(agent("banana"));
+      fake.update(used(30));
+      fake.end();
+      await until(() => !s.isRunning);
+      expect(events.filter((e) => e.kind === "result")).toHaveLength(1);
+      expect(events.some((e) => e.kind === "notice" && e.level === "wakeup")).toBe(false);
+    });
+
+    it("takes a second steered message agy answers at once for untaken, and still lets the turn go to its command", async () => {
+      const { s, events } = session();
+      const steered: string[] = [];
+      s.on("steered", (id: string) => steered.push(id));
+      void s.send("go");
+      await flush();
+      expect(await s.steer("one", "m1")).toBe(true);
+      fake.update(used(10));
+      fake.update(command("c1", "sleep 5", "in_progress"));
+      fake.update(agent("started"));
+      fake.update(used(20));
+      // An agy that answers the newcomer and leaves the prompt that runs.
+      const running = fake.handlers["session/prompt"];
+      fake.handlers["session/prompt"] = () => ({ stopReason: "end_turn" });
+      expect(await s.steer("two", "m2")).toBe(false);
+      fake.handlers["session/prompt"] = running;
+      expect(steered).toEqual(["m1"]);
+      await until(() => events.some((e) => e.kind === "result"));
+      expect(s.runState).toBe("waiting");
+      s.abort();
+    });
+
+    it("does not let the turn go while a steered message is still on its way to agy", async () => {
+      const { s, events } = session();
+      void s.send("go");
+      await flush();
+      fake.update(used(10));
+      fake.update(command("c1", "sleep 5", "in_progress"));
+      fake.update(agent("started"));
+      fake.update(used(20));
+      // An agy slow to answer either prompt.
+      fake.handlers["session/prompt"] = () => new Promise(() => {});
+      const taken = s.steer("also say banana", "m1");
+      await sleep(AGY_TIMINGS.heldMs * 3);
+      expect(events.some((e) => e.kind === "result")).toBe(false);
+      expect(s.isRunning).toBe(true);
+      expect(s.runState).toBe("working");
+      s.abort();
+      expect(await taken).toBe(false);
+    });
+
+    it("keeps agy and the command it holds a steered message's prompt for when the next message fails before its own", async () => {
+      const { s, events } = session();
+      void s.send("go");
+      await flush();
+      fake.update(used(10));
+      fake.update(command("c1", "sleep 5", "in_progress"));
+      expect(await s.steer("and banana", "m1")).toBe(true);
+      fake.update(agent("started"));
+      fake.update(used(20));
+      await until(() => events.some((e) => e.kind === "result"));
+      expect(s.runState).toBe("waiting");
+      fake.handlers["session/set_config_option"] = () => {
+        throw new Error("bad level");
+      };
+      s.setEffort("high");
+      void s.send("next");
+      await until(() => events.some((e) => e.kind === "error"));
+      expect(s.backgroundTaskList).toHaveLength(1);
+      expect(fake.connections).toBe(1);
       s.abort();
     });
 

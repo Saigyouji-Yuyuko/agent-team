@@ -669,10 +669,9 @@ export class AgySession extends EventEmitter {
     });
   }
 
-  private leave(entry: Prompt): number {
+  private leave(entry: Prompt): void {
     const at = this.prompts.indexOf(entry);
     if (at >= 0) this.prompts.splice(at, 1);
-    return at;
   }
 
   // A prompt was answered: whether because a steered message's took its
@@ -687,11 +686,18 @@ export class AgySession extends EventEmitter {
     // when its work ended, or the next prompt went in (then no longer
     // held). A turn started since that sent no prompt is not its.
     if (client === this.client) this.countUsage(res.usage);
-    const at = this.leave(entry);
-    const next = at >= 0 ? this.prompts[at] : undefined;
+    this.leave(entry);
+    // The prompt now first, when agy has yet to say it took it: one this
+    // answer makes way for. Answered ahead of the prompt that runs, the
+    // first is still that one; and a cancelled or refused prompt ends the
+    // turn it ran.
+    const next = this.prompts[0];
     if (!next?.steer || !next.taken || generation !== this.generation) return false;
+    if (res.stopReason !== "end_turn") return false;
     // What follows answers the steered message: a reply of its own, under
-    // the ends of tasks it brought agy.
+    // the ends of tasks it brought agy. The model call that ended before
+    // it came waits on nothing now: the turn is the new prompt's.
+    this.cancelHeld();
     this.flushThought();
     this.textEmitted = false;
     this.afterText = false;
@@ -713,6 +719,7 @@ export class AgySession extends EventEmitter {
       return;
     }
     if (generation !== this.generation) return;
+    this.dropUntaken();
     this.completeTurn(res);
   }
 
@@ -726,10 +733,15 @@ export class AgySession extends EventEmitter {
       return;
     }
     if (generation !== this.generation) return;
-    // A steered message's prompt may be on its way to agy still: with the
-    // process gone it runs once, from the queue.
-    if (this.prompts.some((p) => p.steer)) this.closeProcess();
+    this.dropUntaken();
     if (this.busy) this.failTurn(error);
+  }
+
+  // The turn ends with a steered message's prompt still on its way to agy,
+  // which has not taken it: with the process gone it runs once, from the
+  // queue. One agy took is the turn's own prompt, or the one it holds.
+  private dropUntaken(): void {
+    if (this.prompts.some((p) => p.steer && p.taken)) this.closeProcess();
   }
 
   // A message for the running turn: agy takes a prompt sent while another
@@ -955,6 +967,10 @@ export class AgySession extends EventEmitter {
       .filter(([, c]) => !c.done && (c.command || c.timer))
       .map(([id]) => id);
     if (!this.openAtCallEnd.length && !this.runningChildren) return;
+    this.armHeld();
+  }
+
+  private armHeld(): void {
     if (!this.timers()) return;
     this.heldTimer = setTimeout(() => {
       this.heldTimer = null;
@@ -972,6 +988,12 @@ export class AgySession extends EventEmitter {
   // (agy/background).
   checkHeld(): void {
     if (!this.busy || !this.prompting || this.outside || this.interruptRequested) return;
+    // A steered message on its way to agy: whether it takes the turn over
+    // comes first.
+    if (this.prompts.some((p) => p.taken)) {
+      this.armHeld();
+      return;
+    }
     const waitedOn = this.openAtCallEnd.filter((id) => !this.calls.get(id)?.done);
     if (!waitedOn.length && !this.runningChildren) return;
     for (const [id, c] of this.calls) {
