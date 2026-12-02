@@ -7,6 +7,7 @@ import { gitCommitsSince, gitHead, gitStatus, gitWorktrees, repositoryRoot } fro
 import type { EntryInfo, EntryKind, SessionRow, SqlValue } from "../workspace/history-index";
 import type { HistoryService } from "../workspace/history-service";
 import {
+  CARRY_ON,
   originLabel,
   type Message,
   type MessageOrigin,
@@ -707,7 +708,7 @@ export class ProjectManager {
     const d = w.lastDelivered().find((x) => x.input.id === cut.id);
     if (!d || d.since || d.answered) return;
     w.markAnswered(cut.id);
-    const text = "A server restart cut your turn off. Carry on where you left off.";
+    const text = CARRY_ON;
     this.deliver(
       w,
       text,

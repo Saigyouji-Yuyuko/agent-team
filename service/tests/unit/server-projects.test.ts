@@ -7,7 +7,12 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import WebSocket from "ws";
-import type { Message, WorkspaceState, AgentState } from "../../src/workspace/workspace";
+import {
+  CARRY_ON,
+  type Message,
+  type WorkspaceState,
+  type AgentState,
+} from "../../src/workspace/workspace";
 import type { Project } from "../../src/project/store";
 import type { Objective } from "../../src/project/objectives";
 
@@ -499,6 +504,37 @@ describe("server restart with projects", () => {
     const saved = readState(base, "ws-live");
     const asked = saved.messages!.find((m) => m.content === "build it")!;
     expect(saved.agents[0].delivered).toMatchObject({ id: asked.id, stopped: "restart" });
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+
+  it("tells an agent whose own turn the restart cut off to carry on, once it is back", async () => {
+    const { base, web } = seed();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const before = await start(base, web);
+    try {
+      before.send({ type: "send_message", workspaceId: "ws-lead", content: "plan the week" });
+      await until(() => launches[0]?.prompts.length === 1, "the lead's turn");
+    } finally {
+      before.stop();
+    }
+    expect(readState(base, "ws-lead").agents[0].cut).toBe(true);
+
+    const after = await start(base, web);
+    try {
+      await until(() => launches[1]?.prompts.length === 1, "the carry-on");
+      expect(launches[1].prompts).toEqual([`[From the panel] ${CARRY_ON}`]);
+      expect(launches).toHaveLength(2);
+    } finally {
+      after.stop();
+      log.mockRestore();
+    }
+    const saved = readState(base, "ws-lead");
+    expect(saved.messages!.map((m) => `${m.from?.role ?? m.kind}: ${m.content}`)).toEqual([
+      "user: plan the week",
+      "agent: *\\[interrupted\\]*",
+      `panel: ${CARRY_ON}`,
+      "agent: *\\[interrupted\\]*",
+    ]);
     fs.rmSync(base, { recursive: true, force: true });
   });
 

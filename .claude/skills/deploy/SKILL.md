@@ -7,6 +7,10 @@ description: Build and restart the production agent-team server safely from insi
 
 Production is `node dist/server.js` on port 9800, run by `agent-team-server.service` (systemd --user) or, on a machine without a systemd user bus, by `~/.local/bin/agent-team-service supervise` (pid file `.agent-team/service-supervisor.pid`, log `.agent-team/service.log`), which loops `pixi run serve` and so rebuilds `dist/` from the working tree on every start. Every agent session — including the one running this request — is a child process of that server. A restart kills the requesting session mid-turn, so restarts are always deferred and detached.
 
+## What a restart does to the turns that run
+
+The server's stop (`close()`) ends every agent's process with it: a running turn is saved as cut (`*[interrupted]*`), with what it was on; a command or background task of its dies too. The next start tells each agent whose work was cut off to carry on, one start slot (15 s) apart, as a message from the panel ("A server restart cut your turn off. Carry on where you left off.") that goes ahead of what was queued for it: `Workspace.takeCut` / `carryOn` from `Server.restoreState`, for the user's own turns, a lead's, and an agent that waited on background work or a wake-up (neither outlives its process). A worker's turn on what its lead sent is carried on by the project manager as before (`recheckWorkers`: the lead is told when it is cut a second time). Not carried on: what the user stopped, cleared or has written to since, an archived workspace, a turn a rate-limit pause holds (its retry carries on), and a carry-on that was itself cut off within ten minutes (`CARRY_AGAIN_MS`: a server an agent's own work brings down must not go round for ever; a line in the transcript says so). A crash is found the same way: a reply still streaming in the saved state, or `cut` saved with an agent that waited. A server from before this (no `cut` in its state files) leaves the turns its stop cut for the user to resume.
+
 ## Confirm who you are
 
 ```bash

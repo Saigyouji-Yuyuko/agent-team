@@ -1,6 +1,13 @@
 import { describe, it, expect } from "vitest";
 import { EventEmitter } from "events";
-import { Workspace, WorkspaceCallbacks } from "../../src/workspace/workspace";
+import {
+  CARRY_AGAIN_MS,
+  CARRY_ON,
+  Workspace,
+  WorkspaceCallbacks,
+  type Message,
+  type WorkspaceState,
+} from "../../src/workspace/workspace";
 import { HostRegistry, Host, HostSessionHandle, HostInfo, LocalHost } from "../../src/session/host";
 import { SessionConfig, SessionState, UsageStats } from "../../src/session/claude";
 
@@ -207,6 +214,214 @@ describe("Workspace persistence", () => {
     expect(reply.status).toBe("done");
     expect(reply.content).toBe("half\n\n*\\[interrupted\\]*");
     expect(ws.messages.map((m) => m.id)).toEqual(["u", "r", "q1"]);
+  });
+});
+
+describe("Workspace after a restart", () => {
+  // The workspace as a start finds it: from its saved state, on a new host.
+  const restart = (state: WorkspaceState) => {
+    const host = new FakeHost();
+    const registry = new HostRegistry();
+    registry.register(host);
+    const ws = Workspace.fromState(JSON.parse(JSON.stringify(state)) as WorkspaceState, registry);
+    return { ws, session: (id: string) => host.sessions.get(id)! };
+  };
+  // A turn on "go" that a shutdown cut off, as saved.
+  const cutOff = async (queued?: string) => {
+    const { ws, agent } = makeWorkspace();
+    await ws.sendMessage("go");
+    if (queued) await ws.sendMessage(queued);
+    ws.abortAll("restart");
+    const state = ws.getState();
+    ws.dispose();
+    return { state, id: agent.id };
+  };
+  const panel = (ws: Workspace) => ws.messages.filter((m) => m.from?.role === "panel");
+
+  it("tells an agent whose turn it cut off to carry on, ahead of what was queued for it", async () => {
+    const { state, id } = await cutOff("then this");
+    expect(state.agents[0].cut).toBe(true);
+    const cut = state.messages!.find((m) => m.kind === "agent")!;
+    expect(cut.content).toBe("*\\[interrupted\\]*");
+
+    const { ws, session } = restart(state);
+    expect(ws.takeCut(id)).toBe(true);
+    expect(ws.carryOn(id)).toBe(true);
+    expect(session(id).sent).toEqual([`[From the panel] ${CARRY_ON}`]);
+    expect(panel(ws)).toMatchObject([{ kind: "user", content: CARRY_ON, status: "done" }]);
+    expect(ws.messages.find((m) => m.content === "then this")?.status).toBe("queued");
+    // Told once: not again by this start, nor after the next.
+    expect(ws.carryOn(id)).toBe(false);
+    expect(ws.getState().agents[0].cut).toBeUndefined();
+
+    session(id).isRunning = false;
+    session(id).emit("event", { kind: "result", content: "" });
+    await tick();
+    expect(session(id).sent).toEqual([`[From the panel] ${CARRY_ON}`, "then this"]);
+    ws.dispose();
+  });
+
+  it("carries on a turn cut off again before its slot came, and one a crash cut mid-reply", async () => {
+    const { state, id } = await cutOff();
+    const first = restart(state);
+    first.ws.abortAll("restart");
+    const again = restart(first.ws.getState());
+    expect(again.ws.takeCut(id)).toBe(true);
+    first.ws.dispose();
+    again.ws.dispose();
+
+    const live = makeWorkspace();
+    await live.ws.sendMessage("go");
+    const crashed = live.ws.getState();
+    live.ws.dispose();
+    expect(crashed.messages!.at(-1)!.status).toBe("streaming");
+    const back = restart(crashed);
+    expect(back.ws.takeCut(live.agent.id)).toBe(true);
+    back.ws.dispose();
+  });
+
+  it("counts background work and a wake-up still to come when the state was saved as cut", () => {
+    const { ws, session, agent } = makeWorkspace();
+    expect(ws.getState().agents[0].cut).toBeUndefined();
+    session.emit("runState", "waiting");
+    expect(ws.getState().agents[0].cut).toBe(true);
+    session.emit("runState", "sleeping");
+    const back = restart(ws.getState());
+    expect(back.ws.takeCut(agent.id)).toBe(true);
+    session.emit("runState", "idle");
+    expect(ws.getState().agents[0].cut).toBeUndefined();
+    ws.dispose();
+    back.ws.dispose();
+  });
+
+  it("carries nothing on that the user stopped, cleared, or has written to since", async () => {
+    const stopped = makeWorkspace();
+    await stopped.ws.sendMessage("go");
+    stopped.ws.abortAll();
+    expect(stopped.ws.getState().agents[0].cut).toBeUndefined();
+    stopped.ws.dispose();
+
+    const { state, id } = await cutOff();
+    const wrote = restart(state);
+    expect(wrote.ws.takeCut(id)).toBe(true);
+    await wrote.ws.sendMessage("never mind, do this");
+    expect(wrote.ws.carryOn(id)).toBe(false);
+    expect(wrote.session(id).sent).toEqual(["never mind, do this"]);
+    wrote.ws.dispose();
+
+    const cleared = restart(state);
+    expect(cleared.ws.clearContext(id)).toBe(true);
+    expect(cleared.ws.carryOn(id)).toBe(false);
+    cleared.ws.dispose();
+
+    const stop = restart(state);
+    stop.ws.abortAll();
+    expect(stop.ws.carryOn(id)).toBe(false);
+    expect(panel(stop.ws)).toEqual([]);
+    stop.ws.dispose();
+
+    const archived = restart({ ...state, archivedAt: 5 });
+    expect(archived.ws.takeCut(id)).toBe(false);
+    archived.ws.dispose();
+  });
+
+  it("leaves a carry-on cut off again within minutes as it is, and says so; a later one carries on", async () => {
+    const { state, id } = await cutOff();
+    const told = (at: number): WorkspaceState => {
+      const carry: Message = {
+        id: "carry",
+        kind: "user",
+        agentId: null,
+        content: CARRY_ON,
+        timestamp: at,
+        status: "done",
+        from: { workspaceId: state.id, name: state.name, role: "panel" },
+      };
+      const reply: Message = {
+        id: "r2",
+        kind: "agent",
+        agentId: id,
+        content: "*\\[interrupted\\]*",
+        timestamp: at + 1,
+        status: "done",
+      };
+      return {
+        ...state,
+        messages: [...state.messages!, carry, reply],
+        agents: [
+          {
+            ...state.agents[0],
+            cut: true,
+            delivered: { id: "carry", replies: ["r2"], stopped: "restart", answered: true },
+          },
+        ],
+      };
+    };
+    const soon = restart(told(Date.now() - 60_000));
+    expect(soon.ws.takeCut(id)).toBe(false);
+    expect(soon.ws.messages.at(-1)).toMatchObject({ kind: "system" });
+    expect(soon.ws.messages.at(-1)!.content).toContain("cut off again right after it carried on");
+    expect(soon.ws.carryOn(id)).toBe(false);
+    soon.ws.dispose();
+
+    const later = restart(told(Date.now() - CARRY_AGAIN_MS - 1000));
+    expect(later.ws.takeCut(id)).toBe(true);
+    later.ws.dispose();
+  });
+
+  it("leaves a worker's turn on its lead's word to the project manager, and carries on its own", async () => {
+    const { state, id } = await cutOff();
+    const lead = { workspaceId: "ws-lead", name: "lead", role: "lead" as const };
+    const task = { ...state.messages!.find((m) => m.content === "go")!, from: lead };
+    const reply = state.messages!.find((m) => m.kind === "agent")!;
+    const worker: WorkspaceState = {
+      ...state,
+      messages: state.messages!.map((m) => (m.id === task.id ? task : m)),
+      projectLink: { projectId: "p", role: "worker" },
+      agents: [
+        {
+          ...state.agents[0],
+          delivered: { id: task.id, replies: [reply.id], stopped: "restart" },
+        },
+      ],
+    };
+    const reporting = restart(worker);
+    expect(reporting.ws.takeCut(id)).toBe(false);
+    expect(reporting.ws.carryOn(id)).toBe(false);
+    reporting.ws.dispose();
+
+    // One the user switched off is theirs, whatever drove the turn.
+    const own = restart({ ...worker, projectLink: { ...worker.projectLink!, unreported: true } });
+    expect(own.ws.takeCut(id)).toBe(true);
+    own.ws.dispose();
+
+    // The user wrote to the worker after the lead's task: that turn was cut.
+    const talk: Message = {
+      id: "u2",
+      kind: "user",
+      agentId: null,
+      content: "and the tests?",
+      timestamp: reply.timestamp + 1,
+      status: "done",
+    };
+    const answer: Message = { ...reply, id: "r2", timestamp: reply.timestamp + 2 };
+    const since = restart({
+      ...worker,
+      messages: [...worker.messages!, talk, answer],
+      agents: [
+        {
+          ...worker.agents[0],
+          delivered: { id: task.id, replies: [reply.id], since: true },
+        },
+      ],
+    });
+    expect(since.ws.takeCut(id)).toBe(true);
+    expect(since.ws.carryOn(id)).toBe(true);
+    // Nobody waits on what comes of it: the lead is told nothing.
+    expect(since.ws.lastDelivered()).toMatchObject([
+      { input: { content: CARRY_ON }, answered: true },
+    ]);
+    since.ws.dispose();
   });
 });
 

@@ -47,9 +47,11 @@ them.
 - **Across projects** — leads message each other's projects
   (`list_projects`, `message_project`).
 - **Surviving restarts and limits** — a turn a server restart cut off is
-  carried on by the panel itself; a turn stopped by the five-hour limit is
-  retried after the window resets; a weekly limit on the default account
-  fails over to another configured account.
+  carried on by the panel itself, whoever started it (told so a start slot
+  after the server is back; not what you stopped or wrote to since); a turn
+  stopped by the five-hour limit is retried after the window resets; a
+  weekly limit on the default account fails over to another configured
+  account.
 - Leads and workers write to you in Simplified Chinese (code, identifiers
   and commits stay English); the instruction is in
   `service/src/project/tools.ts`.

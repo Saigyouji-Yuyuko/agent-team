@@ -1061,14 +1061,20 @@ systemctl --user restart agent-team-server
       const tools = this.projects.toolsFor(workspace);
       if (tools) for (const a of workspace.agents.values()) a.session.setPanelTools?.(tools);
     }
-    // Messages still queued when the server went down, and retries of turns
-    // a rate limit paused; spaced out so a restart does not start many CLI
-    // sessions at once.
+    // Turns the restart cut off, which carry on; messages still queued when
+    // the server went down (behind a carried-on turn, they follow it); and
+    // retries of turns a rate limit paused. Spaced out so a restart does not
+    // start many CLI sessions at once.
     for (const workspace of this.workspaces.values()) {
       if (workspace.isArchived) continue;
       for (const [agentId, entry] of workspace.agents) {
         if (entry.retryPending) {
           this.scheduleRetry(workspace.id, agentId, (entry.pausedUntil ?? 0) - Date.now());
+        } else if (workspace.takeCut(agentId)) {
+          setTimeout(() => {
+            if (workspace.carryOn(agentId)) this.persistWorkspace(workspace.id);
+            else workspace.dequeueNext(agentId);
+          }, this.projects.takeStartSlot(1000));
         } else if (
           workspace.messages.some((m) => m.status === "queued" && m.queuedFor === agentId)
         ) {
