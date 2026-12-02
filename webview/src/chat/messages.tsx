@@ -1084,7 +1084,7 @@ export const MessageItem = memo(function MessageItem({
             ) : isUser ? (
               <div className="avatar-user">
                 <img
-                  src="avatars/ykiko.jpg"
+                  src="avatars/you.jpg"
                   alt="You"
                   style={{ width: "100%", height: "100%", borderRadius: "50%", objectFit: "cover" }}
                 />

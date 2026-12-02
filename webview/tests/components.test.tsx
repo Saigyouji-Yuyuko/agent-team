@@ -106,6 +106,13 @@ describe("MessageItem", () => {
     ...over,
   });
 
+  it("shows the user's own messages under avatars/you.jpg, whoever runs the panel", () => {
+    const { getByAltText } = render(
+      <MessageItem msg={msg({ kind: "user", agentId: null, content: "hello" })} agents={agents} />,
+    );
+    expect(getByAltText("You").getAttribute("src")).toBe("avatars/you.jpg");
+  });
+
   it("renders subagents outside the collapsed events box", () => {
     const events: StreamEvent[] = [
       { kind: "thinking", content: "hmm" },
