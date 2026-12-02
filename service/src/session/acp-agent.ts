@@ -77,7 +77,7 @@ export const ACP_TIMINGS = { heldRetryMs: 500, heldTries: 10 };
 
 interface Call {
   startedAt: number;
-  // As first shown: an update names only what changed.
+  // Its title as first shown: an update names only what changed.
   shown: ToolCall;
   done: boolean;
 }
@@ -630,7 +630,11 @@ export class AcpAgentSession extends EventEmitter {
     if (!call) {
       this.flushThought();
       this.afterText = false;
-      call = { startedAt: Date.now(), shown: u, done: false };
+      call = {
+        startedAt: Date.now(),
+        shown: { toolCallId: u.toolCallId, title: u.title },
+        done: false,
+      };
       this.calls.set(u.toolCallId, call);
       this.emit("event", {
         ...this.toolUse(u),
