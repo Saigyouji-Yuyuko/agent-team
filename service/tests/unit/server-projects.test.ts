@@ -499,11 +499,62 @@ describe("server restart with projects", () => {
       await until(() => launches.length === 2, "worker query");
     } finally {
       stop();
-      log.mockRestore();
     }
     const saved = readState(base, "ws-live");
     const asked = saved.messages!.find((m) => m.content === "build it")!;
     expect(saved.agents[0].delivered).toMatchObject({ id: asked.id, stopped: "restart" });
+    expect(saved.agents[0].cut).toBe(true);
+
+    // Back up: that turn is the project manager's to carry on (from what
+    // was delivered), the lead's own the workspace's. Neither does both.
+    const again = await start(base, web);
+    again.stop();
+    log.mockRestore();
+    const worker = readState(base, "ws-live").agents[0];
+    expect(worker.delivered).toMatchObject({ id: asked.id, stopped: "restart" });
+    expect(worker.cut).toBeUndefined();
+    expect(readState(base, "ws-lead").agents[0].cut).toBe(true);
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+
+  it("saves a wait the user ended as ended, so a crash after it finds nothing to carry on", async () => {
+    const { base, web } = seed();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    // A recorded turn that ends with a wake-up scheduled.
+    const entries = fs
+      .readFileSync(path.join(__dirname, "../snap/claude/wakeup-interrupt.jsonl"), "utf-8")
+      .split("\n")
+      .filter(Boolean)
+      .slice(1)
+      .map((l) => JSON.parse(l) as { frame?: { type: string }; step?: { i: number } });
+    const sleeping = entries
+      .slice(
+        0,
+        entries.findIndex((e) => e.step?.i === 2),
+      )
+      .flatMap((e) => (e.frame && e.frame.type !== "rate_limit_event" ? [e.frame] : []));
+    // The state file alone, as a start after a crash reads it.
+    const onDisk = () =>
+      (
+        JSON.parse(
+          fs.readFileSync(
+            path.join(base, ".agent-team", "cache", "workspaces", "ws-lead.json"),
+            "utf-8",
+          ),
+        ) as WorkspaceState
+      ).agents[0].cut;
+    const { send, stop } = await start(base, web);
+    try {
+      send({ type: "send_message", workspaceId: "ws-lead", content: "watch the build" });
+      await until(() => launches[0]?.prompts.length === 1, "the lead's turn");
+      for (const f of sleeping) launches[0].emit(f);
+      await until(() => onDisk() === true, "the wake-up still to come, saved");
+      send({ type: "cancel_wakeup", workspaceId: "ws-lead", agentId: "a-lead" });
+      await until(() => onDisk() === undefined, "the wait's end, saved");
+    } finally {
+      stop();
+      log.mockRestore();
+    }
     fs.rmSync(base, { recursive: true, force: true });
   });
 
@@ -529,12 +580,19 @@ describe("server restart with projects", () => {
       log.mockRestore();
     }
     const saved = readState(base, "ws-lead");
-    expect(saved.messages!.map((m) => `${m.from?.role ?? m.kind}: ${m.content}`)).toEqual([
+    expect(saved.messages!.map((m) => `${m.kind}: ${m.content}`)).toEqual([
       "user: plan the week",
       "agent: *\\[interrupted\\]*",
-      `panel: ${CARRY_ON}`,
+      "system: ↻ **Lead** was told to carry on where the server restart cut it off.",
       "agent: *\\[interrupted\\]*",
     ]);
+    // Still the turn of the user's message, cut a second time by this stop.
+    const [asked, first, , second] = saved.messages!;
+    expect(saved.agents[0]).toMatchObject({
+      cut: true,
+      input: { id: asked.id, replies: [first.id, second.id], stopped: "restart" },
+      carried: { input: asked.id },
+    });
     fs.rmSync(base, { recursive: true, force: true });
   });
 

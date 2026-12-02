@@ -594,6 +594,27 @@ export class ProjectManager {
     }
   }
 
+  // Whether the turn a restart cut on a worker's agent was on its lead's
+  // word, with no report yet and nothing from the user since: the manager
+  // has it carry on (tellIfSilent), the workspace not.
+  owes(w: Workspace, agentId: string): boolean {
+    const link = w.projectLink;
+    if (link?.role !== "worker" || link.unreported || w.isArchived || !w.messagesLoaded) {
+      return false;
+    }
+    const lead = this.leadOf(link.projectId);
+    const messages = w.getMessages();
+    return w
+      .lastDelivered()
+      .some(
+        (d) =>
+          d.agentId === agentId &&
+          !d.since &&
+          !d.answered &&
+          fromLead(asked(messages, d.input), lead),
+      );
+  }
+
   // The first time `earliest` ms from now or later that is START_SPACING_MS
   // clear of every other start: worker tasks, the lead's messages that wake
   // a worker, rate-limit retries and a restart's queued messages each take

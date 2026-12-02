@@ -2129,6 +2129,45 @@ describe("a worker that goes idle without reporting", () => {
     }
   });
 
+  it("says which cut turns are its to carry on: a worker's on its lead's word, till the user writes", async () => {
+    vi.useFakeTimers();
+    try {
+      const { lead, w, say, restart, manager } = await started();
+      const [agentId] = w.agents.keys();
+      const [leadAgent] = lead.agents.keys();
+      say("Halfway through");
+      w.abortAll("restart");
+      let back = restart(w);
+      expect(manager.owes(back, agentId)).toBe(true);
+      expect(manager.owes(lead, leadAgent)).toBe(false);
+      // The workspace's own carry-on stands down for it.
+      expect(back.dropCut(agentId)).toBe(false);
+      expect(back.carryOn(agentId)).toBe(false);
+
+      // Only the agent the lead's message went to, only while no word of
+      // it has reached the lead, and only a worker that reports.
+      expect(manager.owes(back, "another-agent")).toBe(false);
+      const link = back.projectLink!;
+      back.projectLink = { ...link, unreported: true };
+      expect(manager.owes(back, agentId)).toBe(false);
+      back.projectLink = link;
+      expect(manager.owes(back, agentId)).toBe(true);
+      const { input } = back.lastDelivered()[0];
+      back.markAnswered(input.id);
+      expect(manager.owes(back, agentId)).toBe(false);
+
+      // The user writes to the worker: the turn cut next is theirs.
+      await back.sendMessage("and the tests?");
+      say("Running them", back);
+      back.abortAll("restart");
+      back = restart(back);
+      expect(manager.owes(back, agentId)).toBe(false);
+      expect(back.takeCut(agentId)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("drops a carry-on waiting for its start slot when the user writes first", async () => {
     vi.useFakeTimers();
     try {

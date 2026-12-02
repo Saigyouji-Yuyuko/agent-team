@@ -81,6 +81,8 @@ export class Server {
   private quotaTimer: ReturnType<typeof setInterval> | null = null;
   private defaultAccount: string | null = null;
   private retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  // What a start still has to set going: carry-ons and queued messages.
+  private startTimers = new Set<ReturnType<typeof setTimeout>>();
   private lastAccountSwitchAt = 0;
   private archiveTimer: ReturnType<typeof setInterval> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -1061,25 +1063,35 @@ systemctl --user restart agent-team-server
       const tools = this.projects.toolsFor(workspace);
       if (tools) for (const a of workspace.agents.values()) a.session.setPanelTools?.(tools);
     }
-    // Turns the restart cut off, which carry on; messages still queued when
-    // the server went down (behind a carried-on turn, they follow it); and
-    // retries of turns a rate limit paused. Spaced out so a restart does not
-    // start many CLI sessions at once.
+    // Turns the restart cut off, which carry on (a worker's on its lead's
+    // word, by the project manager); messages still queued when the server
+    // went down (behind a carried-on turn, they follow it); and retries of
+    // turns a rate limit paused. Spaced out so a restart does not start
+    // many CLI sessions at once.
     for (const workspace of this.workspaces.values()) {
       if (workspace.isArchived) continue;
       for (const [agentId, entry] of workspace.agents) {
         if (entry.retryPending) {
           this.scheduleRetry(workspace.id, agentId, (entry.pausedUntil ?? 0) - Date.now());
-        } else if (workspace.takeCut(agentId)) {
-          setTimeout(() => {
-            if (workspace.carryOn(agentId)) this.persistWorkspace(workspace.id);
-            else workspace.dequeueNext(agentId);
-          }, this.projects.takeStartSlot(1000));
-        } else if (
-          workspace.messages.some((m) => m.status === "queued" && m.queuedFor === agentId)
-        ) {
-          setTimeout(() => workspace.dequeueNext(agentId), this.projects.takeStartSlot(1000));
+          continue;
         }
+        let carries = false;
+        if (entry.cut) {
+          carries = this.projects.owes(workspace, agentId)
+            ? workspace.dropCut(agentId)
+            : workspace.takeCut(agentId);
+          this.persistWorkspace(workspace.id);
+        }
+        const queued = workspace.messages.some(
+          (m) => m.status === "queued" && m.queuedFor === agentId,
+        );
+        if (!carries && !queued) continue;
+        const timer = setTimeout(() => {
+          this.startTimers.delete(timer);
+          if (carries && workspace.carryOn(agentId)) this.persistWorkspace(workspace.id);
+          else workspace.dequeueNext(agentId);
+        }, this.projects.takeStartSlot(1000));
+        this.startTimers.add(timer);
       }
     }
 
@@ -1390,6 +1402,9 @@ systemctl --user restart agent-team-server
       },
       onAgentState: (wsId, agentId, state) => {
         this.broadcastUI({ type: "agent_state", workspaceId: wsId, agentId, state });
+        // The saved state says whether work was still to come (`cut`): a
+        // wait the user ended must not read as one a crash cut.
+        this.persistWorkspace(wsId);
         const ws = this.workspaces.get(wsId);
         if (ws && state === "idle") this.projects.workerIdle(ws);
       },
@@ -1421,6 +1436,7 @@ systemctl --user restart agent-team-server
     this.projects.close();
     fs.unwatchFile(path.join(this.baseDir, "config.toml"));
     for (const t of this.retryTimers.values()) clearTimeout(t);
+    for (const t of this.startTimers) clearTimeout(t);
     if (this.statusTimer) clearInterval(this.statusTimer);
     if (this.branchTimer) clearInterval(this.branchTimer);
     if (this.archiveTimer) clearInterval(this.archiveTimer);

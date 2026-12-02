@@ -106,9 +106,13 @@ export interface AgentState extends AgentInfo {
   // A rate-limit pause still to be retried, with the prompt the retry sends.
   pausedUntil?: number;
   lastPrompt?: string;
+  // AgentEntry.input when it is not `delivered`: the user's own message,
+  // so a turn a restart cut is known for whose it was.
+  input?: TurnInput;
   // AgentEntry.cut, and work still to come when this was written (a crash
   // cuts it off unsaved).
   cut?: boolean;
+  carried?: { at: number; input?: string };
 }
 
 // A workspace in a project: its lead agent's, or a worker session the lead
@@ -212,6 +216,8 @@ export interface AgentEntry {
   // A restart or a crash cut its work off, and nothing took it up since:
   // the next start tells it to carry on (carryOn).
   cut?: boolean;
+  // When it was last told so, and on which message's turn.
+  carried?: { at: number; input?: string };
 }
 
 // What the panel tells an agent whose turn a restart cut off.
@@ -1402,11 +1408,15 @@ export class Workspace {
   deliver(text: string, from: MessageOrigin, prompt: string): "sent" | "queued" | "steered" {
     const agent = this.resolveAgent();
     if (!agent) throw new Error(`"${this.name}" has no agent to take the message`);
+    // A turn a restart cut off carries on first: the message would take
+    // its place, and the agent never hear of it. Not when the message is
+    // that word itself (the project manager's, to a worker).
+    const carried = !!agent.cut && text !== CARRY_ON && this.carryOn(agent.info.id);
     const paused = this.held(agent);
     const waiting = this.messages.some(
       (m) => m.status === "queued" && m.queuedFor === agent.info.id && !m.steering,
     );
-    const queued = agent.session.isRunning || paused || waiting;
+    const queued = carried || agent.session.isRunning || paused || waiting;
     const steering = queued && this.steerable(agent);
     const msg: Message = {
       id: genId("msg"),
@@ -1504,61 +1514,51 @@ export class Workspace {
 
   // After a restart: whether the agent is to be told to carry on the turn
   // it cut off (carryOn, once its start slot comes); a cut that is not is
-  // settled here. Not a worker's turn on what its lead sent: the project
-  // manager has it carry on, and tells the lead when it is cut again. Nor a
-  // carry-on cut off again within CARRY_AGAIN_MS, which is left as it
-  // stands and said so.
+  // settled here. Not one cut off again within CARRY_AGAIN_MS of being
+  // carried on, which is left as it stands and said so. With no history
+  // read, nothing is known of the turn: the next start asks again.
   takeCut(agentId: string): boolean {
     const entry = this.agents.get(agentId);
-    if (!entry?.cut) return false;
-    const input = this.lastTurns().find((t) => t.agentId === agentId)?.input;
-    const role = input?.from?.role;
-    const reports = this.projectLink?.role === "worker" && !this.projectLink.unreported;
-    const again =
-      role === "panel" &&
-      input?.content === CARRY_ON &&
-      Date.now() - input.timestamp < CARRY_AGAIN_MS;
+    if (!entry?.cut || !this.messagesLoaded) return false;
+    entry.cut = !this.isArchived;
+    const carried = entry.carried;
     if (
-      this.isArchived ||
-      !this.messagesLoaded ||
-      (reports && (role === "lead" || role === "panel"))
+      entry.cut &&
+      carried &&
+      carried.input === entry.input?.id &&
+      Date.now() - carried.at < CARRY_AGAIN_MS
     ) {
-      entry.cut = false;
-      return false;
-    }
-    if (again) {
       entry.cut = false;
       this.pushSystemMessage(
         `↻ **${entry.info.name}** was cut off again right after it carried on: left as it is, for you to look at.`,
       );
-      return false;
     }
-    return true;
+    return entry.cut;
   }
 
-  // Tells the agent to carry on, as a message from the panel that goes
-  // ahead of what is queued for it: that waited on the turn the restart
-  // cut. False when the user wrote to it, stopped it or archived the
-  // workspace meanwhile, or a rate-limit pause holds it (its retry carries
-  // on).
+  // Another has the cut turn carry on (the project manager, a worker's on
+  // its lead's word).
+  dropCut(agentId: string): false {
+    const entry = this.agents.get(agentId);
+    if (entry) entry.cut = false;
+    return false;
+  }
+
+  // Tells the agent to carry on. The turn stays the one of the message it
+  // was on: its replies go on under it, as after a usage limit, and what
+  // was queued behind it follows. False when the user wrote to the agent,
+  // stopped it or archived the workspace meanwhile, or a rate-limit pause
+  // holds it (its retry carries on).
   carryOn(agentId: string): boolean {
     const entry = this.agents.get(agentId);
-    if (this.disposed || this.isArchived || !entry?.cut) return false;
+    if (this.disposed || this.isArchived || !entry?.cut || !this.messagesLoaded) return false;
     if (entry.session.isRunning || this.held(entry)) return false;
-    const msg: Message = {
-      id: genId("msg"),
-      kind: "user",
-      agentId: null,
-      content: CARRY_ON,
-      timestamp: Date.now(),
-      status: "done",
-      from: { workspaceId: this.id, name: this.name, role: "panel" },
-    };
-    this.pushMessage(msg);
-    void this.dispatchPrompt(entry, `[From the panel] ${CARRY_ON}`, msg);
-    // No sender waits on it: a worker's lead is not told what comes of a
-    // turn that was not on its word.
-    this.markAnswered(msg.id);
+    entry.carried = { at: Date.now(), ...(entry.input && { input: entry.input.id }) };
+    if (entry.input) delete entry.input.stopped;
+    this.pushSystemMessage(
+      `↻ **${entry.info.name}** was told to carry on where the server restart cut it off.`,
+    );
+    void this.dispatchPrompt(entry, `[From the panel] ${CARRY_ON}`);
     return true;
   }
 
@@ -1571,13 +1571,14 @@ export class Workspace {
     entry.retryPending = retry;
   }
 
-  // A spacing pause is over: lift it and move the queue. Its timer can fire
+  // A spacing pause is over: lift it and move the queue, behind the turn a
+  // restart cut when its own slot came during the pause. Its timer can fire
   // a millisecond before Date.now() reaches the end of the pause.
   endPause(agentId: string): void {
     const entry = this.agents.get(agentId);
     if (!entry || entry.retryPending) return;
     entry.pausedUntil = undefined;
-    this.dequeueNext(agentId);
+    if (!this.carryOn(agentId)) this.dequeueNext(agentId);
   }
 
   private held(entry: AgentEntry): boolean {
@@ -1696,6 +1697,13 @@ export class Workspace {
     }
   }
 
+  // Background work or a wake-up still to come that the user did not stop
+  // the turn of: a crash now would cut it.
+  private owedWork(entry: AgentEntry): boolean {
+    const state = this.agentState(entry);
+    return (state === "waiting" || state === "sleeping") && entry.input?.stopped !== "user";
+  }
+
   // A turn, background task or wake-up that a stop would cut short.
   private hasWork(entry: AgentEntry): boolean {
     return entry.currentMsg?.status === "streaming" || this.agentState(entry) !== "idle";
@@ -1709,6 +1717,7 @@ export class Workspace {
     const entry = this.agents.get(agentId);
     if (!entry) return;
     this.dropRetry(entry);
+    entry.cut = false;
     const session = entry.session;
     if (!session.interrupt || session.interruptPending) {
       this.abortAgent(agentId);
@@ -1734,9 +1743,12 @@ export class Workspace {
   }
 
   private finalizeAbort(entry: AgentEntry, busy: boolean, by: "user" | "restart" = "user"): void {
-    if (busy && entry.input) entry.input.stopped = by;
+    // What the user stopped stays stopped: background work a restart then
+    // cuts is not carried on.
+    const stopped = entry.input?.stopped === "user";
+    if (busy && entry.input && !(stopped && by === "restart")) entry.input.stopped = by;
     // The user's Stop also calls off a carry-on still to come.
-    entry.cut = by === "restart" && (busy || entry.cut);
+    entry.cut = by === "restart" && !stopped && (busy || !!entry.cut);
     if (by === "user") this.dropRetry(entry);
     if (entry.currentMsg && entry.currentMsg.status === "streaming") {
       entry.currentMsg.content = withInterrupted(entry.currentMsg.content);
@@ -1847,7 +1859,9 @@ export class Workspace {
             delivered: { ...a.delivered, ...(a.input !== a.delivered && { since: true }) },
           }),
           ...(a.retryPending && { pausedUntil: a.pausedUntil, lastPrompt: a.lastPrompt }),
-          ...((a.cut || ["waiting", "sleeping"].includes(this.agentState(a))) && { cut: true }),
+          ...(a.input && a.input !== a.delivered && { input: a.input }),
+          ...((a.cut || this.owedWork(a)) && { cut: true }),
+          ...(a.carried && Date.now() - a.carried.at < CARRY_AGAIN_MS && { carried: a.carried }),
         };
       }),
       ...(this.messagesLoaded && { messages: this.messages }),
@@ -1940,13 +1954,21 @@ export class Workspace {
       });
       if (agentState.delivered) {
         const { since, waiting, ...delivered } = agentState.delivered;
-        if (waiting || cut.has(delivered.replies[delivered.replies.length - 1])) {
+        const last = delivered.replies[delivered.replies.length - 1];
+        if (delivered.stopped !== "user" && (waiting || cut.has(last))) {
           delivered.stopped = "restart";
         }
         const entry = ws.agents.get(agentState.id)!;
         entry.delivered = delivered;
         if (!since) entry.input = delivered;
       }
+      if (agentState.input) {
+        const { waiting, ...input } = agentState.input;
+        const last = input.replies[input.replies.length - 1];
+        if (input.stopped !== "user" && (waiting || cut.has(last))) input.stopped = "restart";
+        ws.agents.get(agentState.id)!.input = input;
+      }
+      if (agentState.carried) ws.agents.get(agentState.id)!.carried = agentState.carried;
     }
 
     return ws;
