@@ -2,7 +2,7 @@
 // (service/tests/snap/<backend>/<name>.ts) and writes the raw SDK frames,
 // interleaved with step markers, to <name>.jsonl next to it.
 //
-// Usage: npm run capture -- <claude|codex|cursor|agy> <name...>
+// Usage: npm run capture -- <claude|codex|cursor|agy|dsh|codebuddy> <name...>
 //
 // Every run is a real session on the user's account. Bursts of sessions
 // risk an account ban: at most a few fixtures per run, one at a time, with
@@ -19,6 +19,7 @@ import {
   type Fixture,
   type Header,
   type Step,
+  ACP_AGENTS,
   DEFAULT_MODEL,
   RECORD_CWD,
   RECORD_EFFORT,
@@ -781,6 +782,103 @@ async function agyDriver(tape: Tape, model: string, fixture: Fixture): Promise<D
   };
 }
 
+// --- dsh, codebuddy ---------------------------------------------------------
+
+// The server's own ACP session (session/acp-agent.ts) drives the agent's
+// CLI, as agy's does: the recording holds every line both ways.
+async function acpDriver(
+  tape: Tape,
+  backend: Backend,
+  model: string,
+  fixture: Fixture,
+): Promise<Driver> {
+  const { AcpAgentSession } = await import("../service/src/session/acp-agent.ts");
+  const { spawnAcp } = await import("../service/src/session/acp.ts");
+  const { DSH, DshSession } = await import("../service/src/session/dsh.ts");
+  const { CODEBUDDY, CodebuddySession } = await import("../service/src/session/codebuddy.ts");
+  const agent = backend === "dsh" ? DSH : CODEBUDDY;
+  const cli = execFileSync(agent.command().command, ["--version"], { encoding: "utf-8" });
+  const version = `${agent.name} ${cli.trim().split("\n").at(-1)}`;
+  let lastAt = Date.now();
+  let results = 0;
+  let closed: (() => void) | null = null;
+  const seen: string[] = [];
+  AcpAgentSession.hooks = {
+    transport: (_session, command, args) => {
+      const t = spawnAcp({ command, args, cwd: RECORD_CWD, label: agent.name });
+      return {
+        write: (m) => {
+          tape.add({ sent: trim(m) });
+          t.write(m);
+        },
+        onMessage: (cb) =>
+          t.onMessage((m) => {
+            lastAt = Date.now();
+            seen.push(JSON.stringify(m));
+            tape.add({ frame: agyFrame(redact(m)) });
+            cb(m);
+          }),
+        onClose: (cb) =>
+          t.onClose((reason) => {
+            if (!closed) tape.add({ error: reason });
+            tape.add({ close: true });
+            closed?.();
+            cb(reason);
+          }),
+        close: () => t.close(),
+        pid: t.pid,
+      };
+    },
+  };
+  const config = {
+    cwd: RECORD_CWD,
+    backend,
+    model,
+    effort: fixture.effort ?? RECORD_EFFORT[backend],
+  };
+  const session = backend === "dsh" ? new DshSession(config) : new CodebuddySession(config);
+  if (fixture.tools) session.setPanelTools(panelTools(fixture.tools, fixture.instructions));
+  session.on("event", (e: { kind: string }) => {
+    lastAt = Date.now();
+    if (e.kind === "result" || e.kind === "error") results++;
+  });
+  const stop = async () => {
+    const done = new Promise<void>((r) => (closed = r));
+    session.abort();
+    await Promise.race([done, sleep(10_000)]);
+    closed = null;
+  };
+  return {
+    async send(text) {
+      results = 0;
+      void session.send(text);
+      await sleep(50);
+    },
+    async wait(until) {
+      if (typeof until === "number") return sleep(until);
+      const deadline = Date.now() + STEP_DEADLINE_MS;
+      while (Date.now() < deadline) {
+        const quiet = Date.now() - lastAt;
+        if (typeof until === "object" && seen.some((f) => f.includes(until.frame))) return;
+        if (until === "result" && results > 0 && !session.isRunning && quiet > 300) return;
+        if (until === "idle" && results > 0 && session.runState === "idle" && quiet > 4000) return;
+        await sleep(200);
+      }
+      throw new Error(`wait(${JSON.stringify(until)}) timed out`);
+    },
+    end: stop,
+    async abort() {
+      await session.interrupt();
+    },
+    async interrupt() {
+      tape.add({ control: { op: "interrupt", response: await session.interrupt() } });
+    },
+    stopTask: () => Promise.reject(new Error(`${agent.name} has no background tasks to stop`)),
+    compact: () => Promise.reject(new Error(`${agent.name} compaction is not recorded`)),
+    cli: () => version,
+  };
+}
+
 // --- local API stand-in ------------------------------------------------------
 
 // Refuses every request as the five-hour limit does: a 429 with the unified
@@ -855,9 +953,12 @@ async function codexUsageLimitApi(): Promise<{ url: string; close(): void }> {
 
 // --- run --------------------------------------------------------------------
 
-// agy writes in its folder unasked: it starts from an empty one.
+// agy, dsh and CodeBuddy write in their folder unasked: they start from an
+// empty one.
 function materialize(backend: Backend, files: Fixture["files"]): void {
-  if (backend === "agy") fs.rmSync(RECORD_CWD, { recursive: true, force: true });
+  if (backend === "agy" || ACP_AGENTS.includes(backend)) {
+    fs.rmSync(RECORD_CWD, { recursive: true, force: true });
+  }
   fs.mkdirSync(RECORD_CWD, { recursive: true });
   for (const [rel, content] of Object.entries(files ?? {})) {
     const file = path.join(RECORD_CWD, rel);
@@ -892,7 +993,9 @@ async function record(backend: Backend, name: string): Promise<void> {
         ? await cursorDriver(tape, model, fixture.options)
         : backend === "agy"
           ? await agyDriver(tape, model, fixture)
-          : codexDriver(tape, model, fixture, api);
+          : ACP_AGENTS.includes(backend)
+            ? await acpDriver(tape, backend, model, fixture)
+            : codexDriver(tape, model, fixture, api);
   const run = async (step: Step) => {
     switch (step.op) {
       case "send":
@@ -948,8 +1051,9 @@ async function record(backend: Backend, name: string): Promise<void> {
 }
 
 const [backend, ...names] = process.argv.slice(2);
-if (!["claude", "codex", "cursor", "agy"].includes(backend) || names.length === 0) {
-  console.error("usage: npm run capture -- <claude|codex|cursor|agy> <name...>");
+const BACKENDS = ["claude", "codex", "cursor", "agy", "dsh", "codebuddy"];
+if (!BACKENDS.includes(backend) || names.length === 0) {
+  console.error(`usage: npm run capture -- <${BACKENDS.join("|")}> <name...>`);
   process.exit(2);
 }
 if (names.length > MAX_PER_RUN) {

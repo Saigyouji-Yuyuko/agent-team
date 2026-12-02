@@ -3,10 +3,12 @@ import {
   MODEL_OPTIONS,
   agyModelId,
   backendForModel,
+  codebuddyModelId,
   codexContextWindow,
   codexFastTier,
   codexModelId,
   defaultEffortForModel,
+  dshModelId,
   effortLevelsForModel,
   supportsAdaptiveThinking,
   supportsFastMode,
@@ -115,6 +117,36 @@ describe("the model list", () => {
     expect(effortLevelsForModel("agy/gemini-5")).toEqual([]);
     expect(supportsFastMode("agy/gemini-4-carbon")).toBe(false);
     expect(supportsAdaptiveThinking("agy/gemini-4-carbon")).toBe(false);
+  });
+
+  it("knows dsh's DeepSeek models by their dsh/ prefix, effort as dsh's reasoning effort", () => {
+    expect(MODEL_OPTIONS.filter((m) => m.backend === "dsh").map((m) => m.id)).toEqual([
+      "dsh/deepseek-v4-pro",
+      "dsh/deepseek-flash",
+    ]);
+    expect(backendForModel("dsh/deepseek-v4-pro")).toBe("dsh");
+    expect(backendForModel("dsh/deepseek-v9")).toBe("dsh");
+    // The same model through Claude's CLI and DeepSeek's Anthropic endpoint.
+    expect(backendForModel("deepseek-v4-pro")).toBe("claude");
+    expect(dshModelId("dsh/deepseek-flash")).toBe("deepseek-flash");
+    expect(defaultEffortForModel("dsh/deepseek-flash")).toBe("high");
+    expect(effortLevelsForModel("dsh/deepseek-v4-pro")).toEqual(["off", "low", "high", "max"]);
+    expect(effortLevelsForModel("dsh/deepseek-v9")).toEqual([]);
+    expect(supportsFastMode("dsh/deepseek-v4-pro")).toBe(false);
+    expect(supportsAdaptiveThinking("dsh/deepseek-v4-pro")).toBe(false);
+  });
+
+  it("knows CodeBuddy's models by their codebuddy/ prefix, the default one listed", () => {
+    expect(MODEL_OPTIONS.filter((m) => m.backend === "codebuddy").map((m) => m.id)).toEqual([
+      "codebuddy/default",
+    ]);
+    expect(backendForModel("codebuddy/default")).toBe("codebuddy");
+    expect(backendForModel("codebuddy/glm-5")).toBe("codebuddy");
+    expect(codebuddyModelId("codebuddy/glm-5")).toBe("glm-5");
+    expect(defaultEffortForModel("codebuddy/default")).toBeNull();
+    expect(effortLevelsForModel("codebuddy/default")).toEqual([]);
+    expect(effortLevelsForModel("codebuddy/glm-5")).toEqual([]);
+    expect(supportsFastMode("codebuddy/default")).toBe(false);
   });
 
   it("treats a Claude id in neither list as a newer Claude model", () => {

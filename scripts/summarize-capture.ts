@@ -161,6 +161,8 @@ function agyFrame(m: Obj, parts: string[]): void {
 
 const DELTA = /\/(delta|outputDelta|summaryTextDelta|textDelta)$/;
 const AGY_CHUNK = /^(agent_message|agent_thought)_chunk$/;
+// The backends recorded as ACP lines.
+const ACP = new Set(["agy", "dsh", "codebuddy"]);
 
 // Cursor frames are tagged by source (see the recorder's cursorDriver).
 function cursorFrame(f: Obj, parts: string[]): void {
@@ -222,7 +224,7 @@ for (const file of process.argv.slice(2)) {
       continue;
     }
     const u = obj(p.update);
-    if (header.backend === "agy" && AGY_CHUNK.test(str(u.sessionUpdate))) {
+    if (ACP.has(str(header.backend)) && AGY_CHUNK.test(str(u.sessionUpdate))) {
       const key = `chunk ${str(u.sessionUpdate)}`;
       if (run?.key !== key) {
         flush();
@@ -243,12 +245,12 @@ for (const file of process.argv.slice(2)) {
       );
     } else if (e.frame) {
       if (header.backend === "codex") codexFrame(obj(e.frame), parts);
-      else if (header.backend === "agy") agyFrame(obj(e.frame), parts);
+      else if (ACP.has(str(header.backend))) agyFrame(obj(e.frame), parts);
       else if (header.backend === "cursor") cursorFrame(obj(e.frame), parts);
       else claudeFrame(obj(e.frame), parts);
     } else if (e.sent) {
       parts.push(">>");
-      if (header.backend === "agy") agyFrame(obj(e.sent), parts);
+      if (ACP.has(str(header.backend))) agyFrame(obj(e.sent), parts);
       else codexFrame(obj(e.sent), parts);
     } else if (e.error) parts.push(`!! error ${str(e.error)}`);
     else if (e.close) parts.push("-- stream closed");

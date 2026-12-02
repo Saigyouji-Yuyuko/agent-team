@@ -75,8 +75,12 @@ export function formatRunTime(ms: number): string {
 }
 
 export function shortModel(model: string): string {
+  // The model CodeBuddy itself is set to has no name of its own.
+  if (model === "codebuddy/default") return "codebuddy";
   const m = model.match(/^(.*?)(\[1m\])?$/i);
-  let base = (m?.[1] ?? model).replace(/^(claude-|cursor\/|agy\/)/, "").replace(/-\d{8}$/, "");
+  let base = (m?.[1] ?? model)
+    .replace(/^(claude-|cursor\/|agy\/|dsh\/|codebuddy\/)/, "")
+    .replace(/-\d{8}$/, "");
   base = base.replace(/-(\d+)-(\d+)(?=-|$)/, " $1.$2").replace(/-/g, " ");
   return m?.[2] ? `${base} ${m[2]}` : base;
 }

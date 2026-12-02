@@ -46,6 +46,9 @@ describe("shortModel", () => {
     expect(shortModel("cursor/gemini-4-argon")).toBe("gemini 4 argon");
     expect(shortModel("agy/gemini-4-carbon")).toBe("gemini 4 carbon");
     expect(shortModel("agy/gemini-3.8-flash")).toBe("gemini 3.8 flash");
+    expect(shortModel("dsh/deepseek-v4-pro")).toBe("deepseek v4 pro");
+    expect(shortModel("codebuddy/glm-5")).toBe("glm 5");
+    expect(shortModel("codebuddy/default")).toBe("codebuddy");
   });
 });
 

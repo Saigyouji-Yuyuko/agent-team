@@ -10,7 +10,7 @@ export const AGENT_PRESETS: AgentPreset[] = [
   { name: "Alice", avatar: "avatars/Alice.jpg", color: "#F0D264" },
 ];
 
-export type Backend = "claude" | "codex" | "cursor" | "agy";
+export type Backend = "claude" | "codex" | "cursor" | "agy" | "dsh" | "codebuddy";
 
 export interface ModelOption {
   id: string;
@@ -54,6 +54,13 @@ const CURSOR_PREFIX = "cursor/";
 // agy (Antigravity CLI) models are `agy/` + its model config option's value;
 // effort is its thought_level option, whose values each model lists.
 const AGY_PREFIX = "agy/";
+// dsh (DeepSeek Harness) models are `dsh/` + the model id in its model
+// config option's value; effort is its reasoning_effort option.
+const DSH_PREFIX = "dsh/";
+const DSH_EFFORT = ["off", "low", "high", "max"];
+// CodeBuddy models are `codebuddy/` + its model config option's value;
+// `codebuddy/default` is the model CodeBuddy itself is set to.
+const CODEBUDDY_PREFIX = "codebuddy/";
 
 // The picker's list. Models dropped from it move to LEGACY_MODELS, so agents
 // still on one keep their settings until switched with /model. Opus 5.5 and
@@ -276,6 +283,26 @@ export const MODEL_OPTIONS: ModelOption[] = [
     defaultEffort: "medium",
     effortLevels: ["low", "medium", "high"],
   },
+  // DeepSeek through dsh on the key its home holds (`dsh --profile acp`
+  // session/new: the live catalog's models, each with reasoning_effort off
+  // to max, high unless set).
+  {
+    id: "dsh/deepseek-v4-pro",
+    label: "DeepSeek V4 Pro",
+    backend: "dsh",
+    defaultEffort: "high",
+    effortLevels: DSH_EFFORT,
+  },
+  {
+    id: "dsh/deepseek-flash",
+    label: "DeepSeek V4.1 Flash",
+    backend: "dsh",
+    defaultEffort: "high",
+    effortLevels: DSH_EFFORT,
+  },
+  // CodeBuddy on the user's own login, the model its settings name: which
+  // ids an account offers, only a signed-in session/new lists.
+  { id: "codebuddy/default", label: "CodeBuddy", backend: "codebuddy", effortLevels: [] },
 ];
 
 export const LEGACY_MODELS: ModelOption[] = [
@@ -347,6 +374,8 @@ export function backendForModel(modelId: string): Backend {
   if (known) return known;
   if (modelId.startsWith(CURSOR_PREFIX)) return "cursor";
   if (modelId.startsWith(AGY_PREFIX)) return "agy";
+  if (modelId.startsWith(DSH_PREFIX)) return "dsh";
+  if (modelId.startsWith(CODEBUDDY_PREFIX)) return "codebuddy";
   return modelId.startsWith("gpt-") ? "codex" : "claude";
 }
 
@@ -370,6 +399,15 @@ export function cursorModel(
 // The model as agy's model config option takes it.
 export function agyModelId(modelId: string): string {
   return modelId.startsWith(AGY_PREFIX) ? modelId.slice(AGY_PREFIX.length) : modelId;
+}
+
+// The model id as dsh's and CodeBuddy's model config options name it.
+export function dshModelId(modelId: string): string {
+  return modelId.startsWith(DSH_PREFIX) ? modelId.slice(DSH_PREFIX.length) : modelId;
+}
+
+export function codebuddyModelId(modelId: string): string {
+  return modelId.startsWith(CODEBUDDY_PREFIX) ? modelId.slice(CODEBUDDY_PREFIX.length) : modelId;
 }
 
 // The id the backend CLI understands: codex has no `[1m]` suffix convention,
@@ -406,12 +444,13 @@ export function defaultEffortForModel(modelId: string): string | null {
   return opt?.effort ?? opt?.defaultEffort ?? null;
 }
 
-// A Cursor or agy model the list lacks gets none: which levels it takes
-// only the list names.
+// A Cursor, agy, dsh or CodeBuddy model the list lacks gets none: which
+// levels it takes only the list names.
 export function effortLevelsForModel(modelId: string): string[] {
   const known = findModelOption(modelId)?.effortLevels;
   if (known) return known;
-  return modelId.startsWith(CURSOR_PREFIX) || modelId.startsWith(AGY_PREFIX) ? [] : EFFORT_FIVE;
+  const listed = [CURSOR_PREFIX, AGY_PREFIX, DSH_PREFIX, CODEBUDDY_PREFIX];
+  return listed.some((p) => modelId.startsWith(p)) ? [] : EFFORT_FIVE;
 }
 
 // Adaptive thinking (with a display option) is a Claude 4.6+ feature; codex

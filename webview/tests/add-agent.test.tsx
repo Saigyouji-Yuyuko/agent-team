@@ -95,6 +95,51 @@ describe("adding an agent", () => {
     expect(d.onAdd.mock.calls[0][1]).toBe("agy/gemini-4-carbon");
   });
 
+  it("groups dsh's models under DeepSeek Harness and CodeBuddy's under CodeBuddy", () => {
+    const onAdd = vi.fn();
+    const d = render(
+      <AddAgentDialog
+        presets={[{ name: "Kisara", avatar: "k.jpg", color: "#D8A0D8" }]}
+        models={[
+          ...models,
+          {
+            id: "dsh/deepseek-v4-pro",
+            label: "DeepSeek V4 Pro",
+            backend: "dsh",
+            effortLevels: ["off", "low", "high", "max"],
+            defaultEffort: "high",
+          },
+          { id: "codebuddy/default", label: "CodeBuddy", backend: "codebuddy", effortLevels: [] },
+        ]}
+        accounts={[]}
+        onClose={() => {}}
+        onAdd={onAdd}
+      />,
+    );
+    const model = d.getByText("Model").parentElement!.querySelector("select")!;
+    const groups = [...model.querySelectorAll("optgroup")].map((g) => [
+      g.label,
+      [...g.querySelectorAll("option")].map((o) => o.value),
+    ]);
+    expect(groups.slice(-2)).toEqual([
+      ["DeepSeek Harness", ["dsh/deepseek-v4-pro"]],
+      ["CodeBuddy", ["codebuddy/default"]],
+    ]);
+    fireEvent.change(model, { target: { value: "dsh/deepseek-v4-pro" } });
+    const effort = d.getByLabelText("Reasoning effort") as HTMLSelectElement;
+    expect([...effort.options].map((o) => o.textContent)).toEqual([
+      "default (high)",
+      "off",
+      "low",
+      "high",
+      "max",
+    ]);
+    fireEvent.change(model, { target: { value: "codebuddy/default" } });
+    expect(d.queryByLabelText("Reasoning effort")).toBeNull();
+    fireEvent.click(d.getByText("Add"));
+    expect(onAdd.mock.calls[0][1]).toBe("codebuddy/default");
+  });
+
   it("leaves the effort to the model when none is chosen", () => {
     const d = dialog();
     fireEvent.click(d.getByText("Add"));

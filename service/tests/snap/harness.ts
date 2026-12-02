@@ -12,6 +12,7 @@ import { CodexSession } from "../../src/session/codex";
 import type { RpcMessage, Transport } from "../../src/session/codex-rpc";
 import { CursorSession, type CursorSdk } from "../../src/session/cursor";
 import { AgySession, type BackgroundRun } from "../../src/session/agy";
+import { AcpAgentSession } from "../../src/session/acp-agent";
 import type { TaskEnd } from "../../src/session/agy-tasks";
 import { LocalHost, HostRegistry, type HostSessionHandle } from "../../src/session/host";
 import type { PanelToolset } from "../../src/project/tools";
@@ -26,6 +27,7 @@ import {
   type Header,
   type Recording,
   type Replay as BaseReplay,
+  ACP_AGENTS,
   DEFAULT_MODEL,
   RECORD_CWD,
   RECORD_EFFORT,
@@ -126,7 +128,7 @@ async function flush(): Promise<void> {
   for (let i = 0; i < 6; i++) await new Promise((r) => setImmediate(r));
 }
 
-// A codex or agy recording's backend, one connection per process the
+// A codex, agy or other ACP recording's backend, one connection per process the
 // recorder started. Each line the recorder wrote is the next one the session must
 // write: the same method (an answer to a server request: the same id) and
 // the same thread and turn ids; the recorded responses go back under the
@@ -317,8 +319,9 @@ export async function replay(backend: Backend, rec: Recording, fixture: Fixture)
   };
 
   const live = { feeder: null as Feeder<unknown> | null };
-  const player = new AppServerPlayer(backend === "agy");
-  if (backend === "agy" && rec.entries.some((e) => "error" in e)) {
+  const acp = ACP_AGENTS.includes(backend);
+  const player = new AppServerPlayer(backend === "agy" || acp);
+  if ((backend === "agy" || acp) && rec.entries.some((e) => "error" in e)) {
     throw new Error(
       `the recording of ${rec.header.fixture} failed (it has an error entry): re-record it`,
     );
@@ -367,6 +370,15 @@ export async function replay(backend: Backend, rec: Recording, fixture: Fixture)
       // The subagents' conversations as the recorder found them, in order.
       findSubagent: (callId) => (found.get(callId)?.shift() as string | null | undefined) ?? null,
     };
+  } else if (acp) {
+    AcpAgentSession.hooks = {
+      transport: (session) => {
+        if (!host.created.includes(session)) throw new Error("a session from another replay");
+        return player.connect();
+      },
+      mcpServer: () => ({ name: "panel", command: "node", args: [], env: [] }),
+      timers: false,
+    };
   } else {
     // Only this replay's sessions: one a failed replay left behind must not
     // write into the next one's recording.
@@ -389,7 +401,7 @@ export async function replay(backend: Backend, rec: Recording, fixture: Fixture)
   };
   let pending: Promise<void> | null = null;
   try {
-    if (backend === "codex" || backend === "agy") {
+    if (backend === "codex" || backend === "agy" || acp) {
       await replayRpc(rec, ws, host, player, tools, at, attach);
       return {
         messages: ws.messages,
@@ -451,6 +463,7 @@ export async function replay(backend: Backend, rec: Recording, fixture: Fixture)
     CodexSession.hooks = null;
     CursorSession.sdk = null;
     AgySession.hooks = null;
+    AcpAgentSession.hooks = null;
   }
   return {
     messages: ws.messages,

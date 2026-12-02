@@ -10,6 +10,8 @@ import {
 import { CodexSession } from "./codex";
 import { CursorSession } from "./cursor";
 import { AgySession } from "./agy";
+import { DshSession } from "./dsh";
+import { CodebuddySession } from "./codebuddy";
 import type { PanelToolset } from "../project/tools";
 
 export interface HostSessionHandle extends EventEmitter {
@@ -77,7 +79,10 @@ export class LocalHost implements Host {
   readonly label: string;
   readonly type = "local" as const;
   readonly connected = true;
-  private sessions = new Map<string, ClaudeSession | CodexSession | CursorSession | AgySession>();
+  private sessions = new Map<
+    string,
+    ClaudeSession | CodexSession | CursorSession | AgySession | DshSession | CodebuddySession
+  >();
 
   constructor(id: string, label: string) {
     this.id = id;
@@ -96,7 +101,11 @@ export class LocalHost implements Host {
           ? new CursorSession(config)
           : config.backend === "agy"
             ? new AgySession(config)
-            : new ClaudeSession(config);
+            : config.backend === "dsh"
+              ? new DshSession(config)
+              : config.backend === "codebuddy"
+                ? new CodebuddySession(config)
+                : new ClaudeSession(config);
     this.sessions.set(agentId, session);
     return session;
   }
@@ -117,7 +126,11 @@ export class LocalHost implements Host {
           ? CursorSession.fromState(state)
           : state.config.backend === "agy"
             ? AgySession.fromState(state)
-            : ClaudeSession.fromState(state);
+            : state.config.backend === "dsh"
+              ? DshSession.fromState(state)
+              : state.config.backend === "codebuddy"
+                ? CodebuddySession.fromState(state)
+                : ClaudeSession.fromState(state);
     this.sessions.set(agentId, session);
     return session;
   }

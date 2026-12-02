@@ -72,6 +72,8 @@ const BACKEND_GROUPS: Array<[ModelOption["backend"], string]> = [
   ["codex", "Codex"],
   ["cursor", "Cursor"],
   ["agy", "Antigravity"],
+  ["dsh", "DeepSeek Harness"],
+  ["codebuddy", "CodeBuddy"],
 ];
 
 export function AddAgentDialog({

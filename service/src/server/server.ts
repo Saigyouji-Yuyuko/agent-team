@@ -783,8 +783,8 @@ export class Server {
   }
 
   private sessionEnv(model: string, account?: string): Record<string, string> | undefined {
-    // agy runs on its own Google login.
-    if (backendForModel(model) === "agy") return undefined;
+    // agy, dsh and CodeBuddy run on their own logins.
+    if (["agy", "dsh", "codebuddy"].includes(backendForModel(model))) return undefined;
     if (backendForModel(model) === "cursor") {
       const key = this.config.cursor?.api_key;
       return key ? { CURSOR_API_KEY: key } : undefined;

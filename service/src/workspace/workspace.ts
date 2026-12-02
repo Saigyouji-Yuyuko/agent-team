@@ -1133,6 +1133,8 @@ export class Workspace {
         codex: ["Codex thread", "Codex"],
         cursor: ["Cursor agent", "Cursor"],
         agy: ["agy conversation", "agy"],
+        dsh: ["dsh conversation", "dsh"],
+        codebuddy: ["CodeBuddy conversation", "CodeBuddy"],
       }[backend];
       return `**${name}** cannot move to \`${next}\`: a ${kind} continues only on a ${of} model.`;
     }

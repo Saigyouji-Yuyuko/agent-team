@@ -772,6 +772,9 @@ describe("switching an agent's model and effort", () => {
       backend: "agy" as const,
       effortLevels: ["low", "medium", "high"],
     },
+    { id: "dsh/deepseek-v4-pro", label: "DeepSeek V4 Pro", backend: "dsh" as const },
+    { id: "dsh/deepseek-flash", label: "DeepSeek V4.1 Flash", backend: "dsh" as const },
+    { id: "codebuddy/default", label: "CodeBuddy", backend: "codebuddy" as const },
   ];
   const render1 = (a: AgentInfo, connected = true) => {
     const onSetModel = vi.fn();
@@ -827,6 +830,26 @@ describe("switching an agent's model and effort", () => {
     ]);
     fireEvent.change(select, { target: { value: "agy/gemini-3.8-flash" } });
     expect(onSetModel).toHaveBeenCalledWith("s", "g", "agy/gemini-3.8-flash");
+  });
+
+  it("moves a dsh conversation between dsh models and a CodeBuddy one between CodeBuddy's, one the list lacks first", () => {
+    const d = render1(agent("d", { model: "dsh/deepseek-v4-flash" }));
+    const select = d.container.querySelector(".ap-model:not(.ap-effort)") as HTMLSelectElement;
+    expect([...select.options].map((o) => o.value)).toEqual([
+      "dsh/deepseek-v4-flash",
+      "dsh/deepseek-v4-pro",
+      "dsh/deepseek-flash",
+    ]);
+    fireEvent.change(select, { target: { value: "dsh/deepseek-flash" } });
+    expect(d.onSetModel).toHaveBeenCalledWith("s", "d", "dsh/deepseek-flash");
+    d.unmount();
+
+    const c = render1(agent("c", { model: "codebuddy/glm-5" }));
+    const models = c.container.querySelector(".ap-model:not(.ap-effort)") as HTMLSelectElement;
+    expect([...models.options].map((o) => o.value)).toEqual([
+      "codebuddy/glm-5",
+      "codebuddy/default",
+    ]);
   });
 
   it("moves a Codex thread between Codex models, and offers nothing while offline", () => {

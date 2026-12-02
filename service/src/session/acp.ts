@@ -33,10 +33,21 @@ export function spawnAgy(opts: {
   args: string[];
   env?: NodeJS.ProcessEnv;
 }): Transport {
+  return spawnAcp({ ...opts, command: agyBinary(), args: ["acp", ...opts.args], label: "agy acp" });
+}
+
+// An ACP agent's stdio server: `label` names it in the reason it closed with.
+export function spawnAcp(opts: {
+  command: string;
+  args: string[];
+  cwd: string;
+  env?: NodeJS.ProcessEnv;
+  label: string;
+}): Transport {
   // A test that forgot its stand-in would start a session on the user's
   // account.
-  if (process.env.VITEST) throw new Error("a test reached the real agy");
-  const child = spawn(agyBinary(), ["acp", ...opts.args], {
+  if (process.env.VITEST) throw new Error(`a test reached the real ${opts.label}`);
+  const child = spawn(opts.command, opts.args, {
     cwd: opts.cwd,
     env: opts.env ?? process.env,
     stdio: ["pipe", "pipe", "pipe"],
@@ -65,7 +76,7 @@ export function spawnAgy(opts: {
   child.on("error", (e) => close(e.message));
   child.on("close", (code, signal) => {
     const tail = stderr.trim().split("\n").at(-1);
-    close(`agy acp exited (${code ?? signal})${tail ? `: ${tail}` : ""}`);
+    close(`${opts.label} exited (${code ?? signal})${tail ? `: ${tail}` : ""}`);
   });
   child.stdin.on("error", () => {});
   return {
@@ -147,12 +158,15 @@ export interface ToolCall {
   // agy's own: its tool's name and arguments.
   name?: string;
   args?: Record<string, unknown>;
+  // An agent's own fields beside the protocol's (CodeBuddy: the tool's name).
+  _meta?: Record<string, unknown>;
 }
 
 export type SessionUpdate =
   | { sessionUpdate: "user_message_chunk"; content: ContentBlock }
-  | { sessionUpdate: "agent_message_chunk"; content: ContentBlock }
-  | { sessionUpdate: "agent_thought_chunk"; content: ContentBlock }
+  // messageId: the message a piece belongs to, where the agent names it (dsh).
+  | { sessionUpdate: "agent_message_chunk"; content: ContentBlock; messageId?: string }
+  | { sessionUpdate: "agent_thought_chunk"; content: ContentBlock; messageId?: string }
   | ({ sessionUpdate: "tool_call" } & ToolCall)
   | ({ sessionUpdate: "tool_call_update" } & ToolCall)
   | {
@@ -170,6 +184,8 @@ export type SessionUpdate =
 
 export interface ConfigOption {
   id: string;
+  // "model", "thought_level", "mode": what the option is, whatever its id.
+  category?: string;
   currentValue?: string;
   options?: Array<{ value: string; name?: string }>;
 }

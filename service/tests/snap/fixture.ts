@@ -7,7 +7,11 @@ import type { RpcMessage } from "../../src/session/codex-rpc";
 import type { PanelToolset } from "../../src/project/tools";
 import { z } from "zod";
 
-export type Backend = "claude" | "codex" | "cursor" | "agy";
+export type Backend = "claude" | "codex" | "cursor" | "agy" | "dsh" | "codebuddy";
+
+// The backends whose session is an ACP one of the server's own, driven by
+// the recorder as the panel drives it (agy's apart: session/agy.ts).
+export const ACP_AGENTS: Backend[] = ["dsh", "codebuddy"];
 
 export type Step =
   // Codex: turn/start when no turn runs, turn/steer into the running one.
@@ -65,13 +69,13 @@ export interface CodexTool {
 export interface Fixture {
   description: string;
   model?: string;
-  // agy: the thought level, when not RECORD_EFFORT's.
+  // agy, dsh: the thought level, when not RECORD_EFFORT's.
   effort?: string;
   // Extra options for the recording: Claude SDK options (e.g.
   // perTaskStopAffordance), codex thread/start params, Cursor agent options
   // (local.customTools).
   options?: Record<string, unknown>;
-  // Codex, agy: the panel's tools, and the instructions that go with them.
+  // Codex, agy, dsh: the panel's tools, and the instructions that go with them.
   tools?: CodexTool[];
   instructions?: string;
   // Files materialised in the recording cwd (skills, images).
@@ -150,11 +154,13 @@ export const DEFAULT_MODEL: Record<Backend, string> = {
   codex: "gpt-6-luna",
   cursor: "cursor/composer-2.5",
   agy: "agy/gemini-3.8-flash",
+  dsh: "dsh/deepseek-flash",
+  codebuddy: "codebuddy/default",
 };
 export const RECORD_CWD = "/tmp/sdk-capture";
-// agy: the thought level a recording runs at (the replay's agent too, as
-// the requests setting it depend on it).
-export const RECORD_EFFORT: Partial<Record<Backend, string>> = { agy: "low" };
+// agy, dsh: the thought level a recording runs at (the replay's agent too,
+// as the requests setting it depend on it).
+export const RECORD_EFFORT: Partial<Record<Backend, string>> = { agy: "low", dsh: "low" };
 
 export interface Header {
   backend: Backend;

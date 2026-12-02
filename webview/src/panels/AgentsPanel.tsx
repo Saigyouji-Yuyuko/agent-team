@@ -377,7 +377,8 @@ function AgentRow({
 // only on its own kind). The current one leads even when the list has
 // dropped it.
 function switchable(a: AgentInfo, models: ModelOption[]): string[] {
-  const prefix = /^(cursor|agy)\//.exec(a.model)?.[1] as "cursor" | "agy" | undefined;
+  const prefix = /^(cursor|agy|dsh|codebuddy)\//.exec(a.model)?.[1] as
+    "cursor" | "agy" | "dsh" | "codebuddy" | undefined;
   const backend =
     models.find((m) => m.id === a.model)?.backend ??
     prefix ??

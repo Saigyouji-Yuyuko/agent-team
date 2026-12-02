@@ -10,6 +10,10 @@ It drives the agent CLIs you already have: **Claude** through
 `@anthropic-ai/claude-agent-sdk` and **Codex** through `codex app-server`,
 and **Cursor**'s agents (Composer, Gemini, Grok, ...) through `@cursor/sdk`,
 whose agent loop runs inside the server against Cursor's hosted models.
+Three more speak the [Agent Client Protocol](https://agentclientprotocol.com)
+on their stdio, each your own install on its own login: Google's
+**Antigravity** CLI (`agy acp`), **DeepSeek Harness** (`dsh --profile acp`)
+and Tencent's **CodeBuddy Code** (`codebuddy --acp`).
 There is no model of its own here; this is the orchestration and the UI around
 them.
 
@@ -99,6 +103,9 @@ them.
   (`npx codex login` in the repository runs the bundled CLI)
 - For Cursor models, a Cursor API key (`[cursor]` below); the SDK is an npm
   dependency, nothing to install on `PATH`
+- For the `agy/`, `dsh/` and `codebuddy/` models, that CLI on `PATH` or in
+  `~/.local/bin` (`agy`; `dsh`; `codebuddy` or `cbc`), signed in as you use
+  it yourself: the panel only starts it and never touches its login
 
 Codex runs as the binary of the `@openai/codex` version pinned in
 `service/package.json`, not a `codex` on your `PATH`: bump it there when new
@@ -148,7 +155,7 @@ task-specific playbooks under `.claude/skills/` (deploy, capture-sdk,
 stream-debug, add-model, review).
 
 Every backend's event mapping is tested against recorded real interactions
-(`service/tests/snap/{claude,codex,cursor}/`): each fixture is a script (`<name>.ts`,
+(`service/tests/snap/{claude,codex,cursor,agy,dsh}/`): each fixture is a script (`<name>.ts`,
 which also states what it verifies), the recording it produced
 (`<name>.jsonl`) and the transcript the replay pins (`<name>.snap.md`).
 `npm run capture -- <backend> <name>` records a fixture with your own login;
@@ -195,14 +202,16 @@ A provider name must be a prefix of the model ids routed to it, so
 
 ### Environment
 
-| Variable                       | Default   | Meaning                                 |
-| ------------------------------ | --------- | --------------------------------------- |
-| `AGENT_TEAM_PORT`              | `9800`    | HTTP + WebSocket port                   |
-| `AGENT_TEAM_HOST`              | `0.0.0.0` | Address the server listens on           |
-| `AGENT_TEAM_BASE_DIR`          | cwd       | Where `.agent-team/` is stored          |
-| `AGENT_TEAM_WEB_DIR`           | bundled   | Where the built UI is served from       |
-| `AGENT_TEAM_DEBUG`             | unset     | `1` logs raw CLI payloads               |
-| `AGENT_TEAM_CLAUDE_EXECUTABLE` | the SDK's | The `claude` binary Claude sessions run |
+| Variable                          | Default   | Meaning                                 |
+| --------------------------------- | --------- | --------------------------------------- |
+| `AGENT_TEAM_PORT`                 | `9800`    | HTTP + WebSocket port                   |
+| `AGENT_TEAM_HOST`                 | `0.0.0.0` | Address the server listens on           |
+| `AGENT_TEAM_BASE_DIR`             | cwd       | Where `.agent-team/` is stored          |
+| `AGENT_TEAM_WEB_DIR`              | bundled   | Where the built UI is served from       |
+| `AGENT_TEAM_DEBUG`                | unset     | `1` logs raw CLI payloads               |
+| `AGENT_TEAM_CLAUDE_EXECUTABLE`    | the SDK's | The `claude` binary Claude sessions run |
+| `AGENT_TEAM_DSH_EXECUTABLE`       | on `PATH` | The `dsh` launcher dsh sessions run     |
+| `AGENT_TEAM_CODEBUDDY_EXECUTABLE` | on `PATH` | The `codebuddy` CodeBuddy sessions run  |
 
 State (workspaces, `history.db` and its search index, projects and their
 boards, debug snapshots) lives under `.agent-team/` in the base directory.
@@ -226,6 +235,16 @@ Cursor models are `cursor/` + the id in Cursor's catalog
 (`Cursor.models.list()`, which also lists each model's parameters and
 default variant); the prefix keeps them apart from the Claude and GPT ids
 that catalog shares.
+
+dsh models are `dsh/` + the model id in dsh's own catalog and CodeBuddy's
+`codebuddy/` + the id its model option lists; `codebuddy/default` runs on
+whatever model CodeBuddy itself is set to. Both are plain ACP sessions
+(`service/src/session/acp-agent.ts`): the model and the reasoning effort
+are the session's config options, Stop is `session/cancel`, the panel's
+tools reach the agent as an MCP server and their instructions with the
+prompt. dsh is tested against recordings; CodeBuddy has none yet (it needs
+a signed-in CLI to record one), so its calls render by the protocol's own
+fields.
 
 Agent identities (name, avatar, colour) are presets in the same file.
 
@@ -253,7 +272,8 @@ detached from the caller; it logs to `~/.cache/agent-team-deploy.log`.
 ```
 service/src/     Node server
   server/        HTTP + WebSocket, auth, uploads, quota
-  session/       one adapter per backend (claude.ts, codex.ts, cursor.ts)
+  session/       one adapter per backend (claude.ts, codex.ts, cursor.ts, agy.ts;
+                 acp-agent.ts for dsh.ts and codebuddy.ts)
   workspace/     message list, event aggregation, persistence, search
   project/       project leads, worker sessions, objectives, the panel's MCP tools
   config/        config.toml, agent + model lists (presets.ts, hand-maintained)
