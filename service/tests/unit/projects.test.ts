@@ -470,6 +470,57 @@ describe("ProjectManager", () => {
     }
   });
 
+  it("keeps the configured model for leads and workers when its backend stops listing it", async () => {
+    const { manager, root, workspaces, call, host, session } = setup();
+    fs.mkdirSync(path.join(root, "wt"), { recursive: true });
+    host.projectDefaults = () => ({ model: "gpt-5.6-sol", effort: "ultra" });
+    try {
+      // As codex 0.173.0 answers: 5.6 Sol is hidden.
+      setOfferedModels("codex", [{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol", backend: "codex" }]);
+      const lead = workspaces.get(manager.create("clice", root).leadWorkspaceId!)!;
+      expect([...lead.agents.values()][0].info.model).toBe("gpt-5.6-sol");
+      expect(session(lead).getState().config.effort).toBe("ultra");
+      await call(lead, "start_session", { title: "w", cwd: "wt", task: "t" });
+      const worker = [...workspaces.values()].find((w) => w.projectLink?.role === "worker")!;
+      expect([...worker.agents.values()][0].info.model).toBe("gpt-5.6-sol");
+      await call(lead, "start_session", {
+        title: "w2",
+        cwd: "wt",
+        task: "t",
+        model: "gpt-5.6-sol",
+      });
+      expect([...workspaces.values()].filter((w) => w.projectLink?.role === "worker")).toHaveLength(
+        2,
+      );
+    } finally {
+      setOfferedModels("codex", []);
+    }
+  });
+
+  it("names a lead the models it may start workers on as its backends list them now", async () => {
+    const { manager, root, workspaces, call } = setup();
+    fs.mkdirSync(path.join(root, "wt"), { recursive: true });
+    const lead = workspaces.get(manager.create("clice", root).leadWorkspaceId!)!;
+    const described = () =>
+      (
+        lead.agents.values().next().value!.session as unknown as {
+          panelTools: { tools: Array<{ name: string; description: string }> };
+        }
+      ).panelTools.tools.find((t) => t.name === "start_session")!.description;
+    expect(described()).toContain("gpt-5.5");
+    try {
+      setOfferedModels("codex", [{ id: "gpt-6.2-sol", label: "GPT-6.2-Sol", backend: "codex" }]);
+      manager.modelsChanged();
+      expect(described()).toContain("gpt-6.2-sol");
+      expect(described()).not.toContain("gpt-5.5");
+      await expect(
+        call(lead, "start_session", { title: "w", cwd: "wt", task: "t", model: "gpt-5.5" }),
+      ).rejects.toThrow("Unknown model gpt-5.5; one of: claude-opus-5-5");
+    } finally {
+      setOfferedModels("codex", []);
+    }
+  });
+
   it("refuses bad input before creating anything", async () => {
     const { create, call, workspaces } = setup();
     const { lead } = create("clice");

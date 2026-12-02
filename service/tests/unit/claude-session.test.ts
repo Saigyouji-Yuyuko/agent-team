@@ -2607,7 +2607,7 @@ describe("the models claude offers", () => {
     expect(seen).toMatchObject({ prompted: 0, closed: 1 });
   });
 
-  it("starts nothing where claude was never run, nor in a test", async () => {
+  it("starts nothing where claude was never run", async () => {
     const { seen, load } = sdk(() => Promise.resolve(listed));
     expect(await readClaudeModels({ CLAUDE_CONFIG_DIR: path.join(home, "none") }, load)).toBeNull();
     expect(await readClaudeModels({ HOME: home }, load)).toBeNull();
@@ -2621,7 +2621,7 @@ describe("the models claude offers", () => {
     expect(await readClaudeModels({ HOME: home })).toBeNull();
   });
 
-  it("has no list, and leaves no process, when claude does not answer", async () => {
+  it("has no list, and leaves no process, when claude fails", async () => {
     const failing = sdk(() => Promise.reject(new Error("exited")));
     expect(await readClaudeModels({ CLAUDE_CONFIG_DIR: home }, failing.load)).toBeNull();
     expect(failing.seen.closed).toBe(1);

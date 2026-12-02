@@ -231,9 +231,10 @@ boards, debug snapshots) lives under `.agent-team/` in the base directory.
 ## Available models
 
 The picker lists what each backend itself offers. Claude and Codex are
-asked when the server starts and every six hours after (the CLI's own model
-list, from a short-lived process that runs no turn; only where that CLI was
-ever run on the machine), agy, dsh and CodeBuddy say theirs whenever one of
+asked when the server starts, every six hours after, and when `config.toml`
+names another binary or another default account (the CLI's own model list,
+from a short-lived process that runs no turn; only where that CLI was ever
+run on the machine), agy, dsh and CodeBuddy say theirs whenever one of
 their sessions starts (the session's model option, with the effort levels
 of the model it runs on). The last answer of each is kept in
 `.agent-team/cache/settings.json`, so a restart starts from it. Updating a
@@ -246,8 +247,9 @@ heard from (and all there is for Cursor, which is not asked), and what no
 backend says of a model: a label, the effort a new agent starts at, for
 Codex the context window, for Cursor the model parameters effort and fast
 mode are sent as, the `[1m]` ids, and the models a configured provider
-serves through the Claude CLI. A model there that the backend no longer
-lists leaves the picker; agents still on it keep their settings.
+serves through the Claude CLI. A model its backend no longer lists leaves
+the picker; agents still on it keep their settings, and a `[projects] model`
+that left the picker stays what new leads run on.
 
 A `[1m]` suffix selects the large context window: for Claude it is part of
 the model id the CLI accepts; for Codex (`gpt-6-astra[1m]`, `gpt-5.6-*[1m]`)

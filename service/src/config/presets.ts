@@ -364,53 +364,112 @@ export const LEGACY_MODELS: ModelOption[] = [
 // CodeBuddy). The user's CLIs move on their own; a list kept by hand here
 // offered models the account no longer has and missed the new ones.
 const offered = new Map<Backend, ModelOption[]>();
-const listeners = new Set<() => void>();
+// What a backend offered once and no longer does: off the picker, still
+// known, so an agent on one keeps its levels and its Fast tier.
+const past = new Map<Backend, ModelOption[]>();
+const listeners = new Set<(backend: Backend) => void>();
 let merged: ModelOption[] | null = null;
 
+const backends = (): Backend[] => [...new Set(MODEL_OPTIONS.map((m) => m.backend))];
+
+// An empty list forgets the backend, what it offered before too.
 export function setOfferedModels(backend: Backend, models: ModelOption[]): void {
-  const before = JSON.stringify(offered.get(backend) ?? []);
-  if (JSON.stringify(models) === before) return;
-  if (models.length) offered.set(backend, models);
-  else offered.delete(backend);
+  const before = offered.get(backend) ?? [];
+  if (JSON.stringify(models) === JSON.stringify(before)) return;
+  if (models.length) {
+    const now = new Set(models.map((m) => m.id));
+    const gone = [...before, ...(past.get(backend) ?? [])].filter((m) => !now.has(m.id));
+    offered.set(backend, models);
+    if (gone.length) past.set(backend, [...new Map(gone.map((m) => [m.id, m])).values()]);
+    else past.delete(backend);
+  } else {
+    offered.delete(backend);
+    past.delete(backend);
+  }
   merged = null;
-  for (const changed of [...listeners]) changed();
+  for (const changed of [...listeners]) changed(backend);
 }
 
 export function offeredModels(): Partial<Record<Backend, ModelOption[]>> {
   return Object.fromEntries(offered);
 }
 
-export function onModelsChanged(changed: () => void): () => void {
+export function pastModels(): Partial<Record<Backend, ModelOption[]>> {
+  return Object.fromEntries(past);
+}
+
+// Both as settings.json kept them, as far as they have the shape of a
+// list: the file is the user's to edit, and another build's to have written.
+export function restoreModels(models: unknown, gone: unknown): void {
+  const saved = (lists: unknown, backend: Backend): ModelOption[] => {
+    const list =
+      lists && typeof lists === "object" ? (lists as Record<string, unknown>)[backend] : null;
+    if (!Array.isArray(list)) return [];
+    return list.filter((m: Partial<ModelOption> | null): m is ModelOption => {
+      if (!m || typeof m.id !== "string" || typeof m.label !== "string") return false;
+      const levels = m.effortLevels;
+      return m.backend === backend && (levels === undefined || Array.isArray(levels));
+    });
+  };
+  for (const backend of backends()) {
+    for (const [kept, list] of [
+      [offered, saved(models, backend)],
+      [past, saved(gone, backend)],
+    ] as const) {
+      if (list.length) kept.set(backend, list);
+      else kept.delete(backend);
+    }
+  }
+  merged = null;
+}
+
+export function onModelsChanged(changed: (backend: Backend) => void): () => void {
   listeners.add(changed);
   return () => listeners.delete(changed);
 }
 
 const base = (id: string) => id.replace(/\[1m\]$/, "");
 
-// A backend's models: what it offers, each with what the hand-kept entry
-// of that id adds, followed by the panel's own variant of it (the 1M-window
-// id); then what the backend would never list (a configured provider's
-// models on the Claude CLI, the model a CLI is itself set to).
+// An offered model with what the hand-kept entry adds: a label, the effort
+// a new agent starts at and the usual one where the backend names none
+// (each only while the backend lists that level), a context window,
+// Cursor's parameters. Whether it has Fast is the backend's to say.
+function withHand(o: ModelOption, known: ModelOption | undefined): ModelOption {
+  const {
+    effort: start,
+    defaultEffort: usual,
+    fastTier: _tier,
+    fast: _fast,
+    ...rest
+  } = known ?? {};
+  const levels = o.effortLevels ?? known?.effortLevels;
+  const still = (level: string | undefined) => level !== undefined && levels?.includes(level);
+  return {
+    ...rest,
+    ...(still(usual) && { defaultEffort: usual }),
+    ...o,
+    label: known?.label ?? o.label,
+    ...(still(start) && { effort: start }),
+  };
+}
+
+// A backend's models: what it offers, each followed by the panel's own
+// variant of it (the 1M-window id, as the backend says of the model); then
+// what the backend would never list (a configured provider's models on the
+// Claude CLI, the model a CLI is itself set to).
 function backendModels(backend: Backend, own: ModelOption[]): ModelOption[] {
   const hand = MODEL_OPTIONS.filter((m) => m.backend === backend);
   const out: ModelOption[] = [];
   for (const o of own) {
-    const known = [...MODEL_OPTIONS, ...LEGACY_MODELS].find((m) => m.id === o.id);
-    const levels = o.effortLevels ?? known?.effortLevels;
-    const { effort: start, defaultEffort: usual, ...rest } = known ?? {};
-    // A hand-kept level only while the backend still lists it.
-    const still = (level: string | undefined) => level !== undefined && levels?.includes(level);
-    const model: ModelOption = {
-      ...rest,
-      ...(still(usual) && { defaultEffort: usual }),
-      ...o,
-      label: known?.label ?? o.label,
-      ...(still(start) && { effort: start }),
-    };
+    const model = withHand(
+      o,
+      [...MODEL_OPTIONS, ...LEGACY_MODELS].find((m) => m.id === o.id),
+    );
     out.push(model);
     for (const h of hand) {
-      if (h.id === o.id || base(h.id) !== o.id || own.some((x) => x.id === h.id)) continue;
-      out.push(h.label === model.label ? { ...h, label: `${h.label} (1M)` } : h);
+      if (base(h.id) !== o.id || own.some((x) => x.id === h.id)) continue;
+      const variant = withHand({ ...o, id: h.id }, h);
+      out.push(variant.label === model.label ? { ...variant, label: `${h.label} (1M)` } : variant);
     }
   }
   const foreign = (m: ModelOption) =>
@@ -422,8 +481,7 @@ function backendModels(backend: Backend, own: ModelOption[]): ModelOption[] {
 // The picker's list.
 export function modelOptions(): ModelOption[] {
   if (merged) return merged;
-  const backends = [...new Set(MODEL_OPTIONS.map((m) => m.backend))];
-  merged = backends.flatMap((backend) => {
+  merged = backends().flatMap((backend) => {
     const own = offered.get(backend);
     return own ? backendModels(backend, own) : MODEL_OPTIONS.filter((m) => m.backend === backend);
   });
@@ -431,11 +489,17 @@ export function modelOptions(): ModelOption[] {
 }
 
 export function findModelOption(modelId: string): ModelOption | undefined {
-  for (const list of [modelOptions(), MODEL_OPTIONS, LEGACY_MODELS]) {
+  const gone = [...past.values()].flat();
+  for (const list of [modelOptions(), MODEL_OPTIONS, LEGACY_MODELS, gone]) {
     const hit = list.find((m) => m.id === modelId) ?? list.find((m) => m.id === base(modelId));
     if (hit) return hit;
   }
   return undefined;
+}
+
+// A model the panel knows by this very id, in the picker or out of it.
+export function knownModel(modelId: string): boolean {
+  return findModelOption(modelId)?.id === modelId;
 }
 
 // Claude's own list (the SDK's supportedModels): its aliases ("default",
@@ -454,9 +518,8 @@ export function claudeOffer(
     const id = info.resolvedModel ?? info.value;
     if (!id.startsWith("claude-") || out.has(id)) continue;
     // "Default (recommended)" names the choice, not the model.
-    if (info.value === "default" && infos.some((i) => i !== info && i.resolvedModel === id)) {
-      continue;
-    }
+    const same = (i: (typeof infos)[number]) => i !== info && (i.resolvedModel ?? i.value) === id;
+    if (info.value === "default" && infos.some(same)) continue;
     out.set(id, {
       id,
       label: `Claude ${info.displayName}`,
@@ -492,9 +555,11 @@ export function codexOffer(
     }));
 }
 
-// An ACP agent's model option: the ids it takes, under the panel's prefix.
-// The agent lists effort levels only for the model the option stands at
-// (`current`); those heard for the others, at an earlier session, are kept.
+// An ACP agent's model option: the ids it takes, under the panel's prefix,
+// each once (dsh may have two providers serve one: the one the option
+// stands at, else the first). The agent lists effort levels only for the
+// model the option stands at (`current`); those heard for the others, at
+// an earlier session, are kept.
 export function acpOffer(
   backend: Backend,
   values: Array<{ value: string; name?: string }>,
@@ -505,17 +570,20 @@ export function acpOffer(
     backend as "agy" | "dsh" | "codebuddy"
   ];
   const before = offered.get(backend) ?? [];
-  return values.map((v) => {
+  const out = new Map<string, ModelOption>();
+  for (const v of values) {
     const id = `${prefix}${idOf(v.value)}`;
+    if (out.has(id) && current?.value !== v.value) continue;
     const levels =
       current?.value === v.value ? current.levels : before.find((m) => m.id === id)?.effortLevels;
-    return {
+    out.set(id, {
       id,
       label: v.name?.trim() || idOf(v.value),
       backend,
       ...(levels && { effortLevels: levels }),
-    };
-  });
+    });
+  }
+  return [...out.values()];
 }
 
 // An id in neither list is a Claude model newer than both (tried with /model

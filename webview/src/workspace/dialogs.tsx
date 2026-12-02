@@ -97,9 +97,13 @@ export function AddAgentDialog({
   ) => void;
 }) {
   const [selectedPreset, setSelectedPreset] = useState(0);
-  const [model, setModel] = useState(models[0]?.id ?? "");
+  const [chosen, setModel] = useState(models[0]?.id ?? "");
+  // A backend may say what it offers while the dialog is open: a model its
+  // list lost is no choice any more, nor a level its model lost.
+  const model = models.some((m) => m.id === chosen) ? chosen : (models[0]?.id ?? "");
   // "" for the model's default; kept across models that have the level.
-  const [effort, setEffort] = useState("");
+  const [level, setEffort] = useState("");
+  const effort = effortOf(models, model).levels.includes(level) ? level : "";
   const chooseModel = (next: string) => {
     setModel(next);
     if (!effortOf(models, next).levels.includes(effort)) setEffort("");

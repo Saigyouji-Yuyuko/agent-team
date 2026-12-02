@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { z } from "zod";
 import * as fs from "fs";
 import * as os from "os";
@@ -1168,5 +1168,55 @@ describe("the models codex offers", () => {
       throw new Error("unknown method");
     };
     expect(await readCodexModels({ CODEX_HOME: home }, () => server.transport())).toBeNull();
+  });
+});
+
+describe("the app-server codex is asked for its models on", () => {
+  let home: string;
+  beforeEach(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "agent-team-codex-home-"));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+  // An app-server whose closing is counted.
+  const counted = () => {
+    const seen = { closed: 0 };
+    const open = () => {
+      const transport = server.transport();
+      return {
+        ...transport,
+        close: () => {
+          seen.closed++;
+          transport.close();
+        },
+      };
+    };
+    return { seen, open };
+  };
+
+  it("closes the app-server it asked, whether it answered or refused", async () => {
+    const { seen, open } = counted();
+    server.handlers["model/list"] = () => ({ data: [], nextCursor: null });
+    expect(await readCodexModels({ CODEX_HOME: home }, open)).toEqual([]);
+    expect(seen.closed).toBe(1);
+    server.handlers["model/list"] = () => {
+      throw new Error("unknown method");
+    };
+    expect(await readCodexModels({ CODEX_HOME: home }, open)).toBeNull();
+    expect(seen.closed).toBe(2);
+  });
+
+  it("gives up on an app-server that never answers, and closes it", async () => {
+    vi.useFakeTimers();
+    const { seen, open } = counted();
+    server.hold.add("model/list");
+    const reading = readCodexModels({ CODEX_HOME: home }, open);
+    await vi.advanceTimersByTimeAsync(19_000);
+    expect(seen.closed).toBe(0);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(await reading).toBeNull();
+    expect(seen.closed).toBe(1);
   });
 });

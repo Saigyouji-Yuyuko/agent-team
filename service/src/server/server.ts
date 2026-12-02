@@ -36,6 +36,8 @@ import {
   modelOptions,
   offeredModels,
   onModelsChanged,
+  pastModels,
+  restoreModels,
   setOfferedModels,
   type Backend,
 } from "../config/presets";
@@ -92,6 +94,12 @@ export class Server {
   private quotaTimer: ReturnType<typeof setInterval> | null = null;
   private modelsTimer: ReturnType<typeof setInterval> | null = null;
   private modelsOff: () => void = () => {};
+  // What claude and codex were last asked for their models as.
+  private modelsAskedAs = "";
+  // The two CLIs' own lists, each read in a short-lived process. A test
+  // puts readers of its own here; without them it asks nothing.
+  static modelReaders: { claude: typeof readClaudeModels; codex: typeof readCodexModels } | null =
+    null;
   private defaultAccount: string | null = null;
   private retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
   // What a start still has to set going: carry-ons and queued messages.
@@ -129,13 +137,8 @@ export class Server {
     this.commands = mergeLocalCommands(settings.commands ?? []);
     // The models each backend offered when last heard from, till it says
     // again: its own list at this start, or its next session's.
-    for (const [backend, models] of Object.entries(settings.models ?? {})) {
-      setOfferedModels(backend as Backend, models);
-    }
-    this.modelsOff = onModelsChanged(() => {
-      this.updateSettings({ models: offeredModels() });
-      this.broadcastUI({ type: "models", models: this.models() });
-    });
+    restoreModels(settings.models, settings.pastModels);
+    this.modelsOff = onModelsChanged((backend) => this.modelsChanged(backend));
     this.hostRegistry = this.initHosts();
     this.auth = new Auth(() => this.config.auth);
     this.quota = new QuotaMonitor(
@@ -185,11 +188,8 @@ export class Server {
     }, 3000);
     void this.git.scan();
     this.quotaTimer = setInterval(() => this.refreshQuotaIfStale(), 60_000);
-    // Each asks its CLI in a short-lived process of its own: not in a test.
-    if (!process.env.VITEST) {
-      void this.refreshModels();
-      this.modelsTimer = setInterval(() => void this.refreshModels(), MODELS_REFRESH_MS);
-    }
+    this.askModels(true);
+    this.modelsTimer = setInterval(() => this.askModels(true), MODELS_REFRESH_MS);
     this.sweepArchives();
     this.archiveTimer = setInterval(() => this.sweepArchives(), 3600_000);
 
@@ -246,13 +246,47 @@ export class Server {
     return modelOptions().map((m) => ({ ...m, effortLevels: effortLevelsForModel(m.id) }));
   }
 
-  // What the user's claude and codex offer now: they are updated, and the
-  // account's catalog moves, without the panel hearing of it. The ACP
-  // agents say theirs as each session starts (their model option).
-  private async refreshModels(): Promise<void> {
-    const [claude, codex] = await Promise.all([readClaudeModels(), readCodexModels()]);
-    if (claude?.length) setOfferedModels("claude", claude);
-    if (codex?.length) setOfferedModels("codex", codex);
+  // A backend lists other models now. It says so from inside a session's
+  // start, which a disk that takes no write must not fail.
+  private modelsChanged(backend: Backend): void {
+    try {
+      this.updateSettings({ models: offeredModels(), pastModels: pastModels() });
+    } catch (e) {
+      console.error(`[models] not saved: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    this.projects.modelsChanged();
+    this.broadcastUI({ type: "models", models: this.models() });
+    // Each agent's row carries the effort levels of its model.
+    for (const [workspaceId, w] of this.workspaces) {
+      for (const a of w.agents.values()) {
+        if (backendForModel(a.info.model) !== backend) continue;
+        this.broadcastUI({ type: "agent_updated", workspaceId, agent: w.agentInfo(a) });
+      }
+    }
+  }
+
+  // Asks claude and codex what they offer now: they are updated, and the
+  // account's catalog moves, without the panel hearing of it. At the start
+  // and every six hours (`again`), else only when they would be asked as
+  // something else: another binary, another account. The ACP agents say
+  // theirs as each session starts (their model option).
+  private askModels(again = false): void {
+    const read =
+      Server.modelReaders ??
+      (process.env.VITEST ? null : { claude: readClaudeModels, codex: readCodexModels });
+    if (!read) return;
+    const account = this.resolveAccountEnv(
+      effectiveAccount(undefined, this.defaultAccount, this.config.accounts),
+    );
+    const as = JSON.stringify([this.config.executables, account]);
+    if (!again && as === this.modelsAskedAs) return;
+    this.modelsAskedAs = as;
+    void Promise.all([read.claude({ ...process.env, ...account }), read.codex()]).then(
+      ([claude, codex]) => {
+        if (claude?.length) setOfferedModels("claude", claude);
+        if (codex?.length) setOfferedModels("codex", codex);
+      },
+    );
   }
 
   // settings.json holds several independent values; patch rather than
@@ -862,6 +896,7 @@ export class Server {
     this.defaultAccount = account;
     this.updateSettings({ defaultAccount: account });
     this.reapplyAccountEnv();
+    this.askModels();
     this.broadcastUI({ type: "default_account", account });
   }
 
@@ -894,6 +929,7 @@ export class Server {
         this.broadcastUI({ type: "default_account", account: null });
       }
       this.reapplyAccountEnv();
+      this.askModels();
       this.quota.invalidate();
       this.refreshQuotaIfStale();
       this.broadcastUI({

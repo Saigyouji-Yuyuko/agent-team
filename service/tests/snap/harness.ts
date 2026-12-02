@@ -17,7 +17,7 @@ import type { TaskEnd } from "../../src/session/agy-tasks";
 import { LocalHost, HostRegistry, type HostSessionHandle } from "../../src/session/host";
 import type { PanelToolset } from "../../src/project/tools";
 import { Workspace, type Message, type WorkspaceCallbacks } from "../../src/workspace/workspace";
-import { backendForModel } from "../../src/config/presets";
+import { backendForModel, restoreModels } from "../../src/config/presets";
 import { applyEventsToMessage } from "../../../webview/src/state/stream";
 
 import {
@@ -286,6 +286,9 @@ function restart(ws: Workspace, host: SnapHost, tools: PanelToolset | null): voi
 }
 
 export async function replay(backend: Backend, rec: Recording, fixture: Fixture): Promise<Replay> {
+  // An agy or dsh recording leaves the models its session listed, which a
+  // session sets its effort by: each replay starts from none.
+  restoreModels(null, null);
   const model = rec.header.model || DEFAULT_MODEL[backend];
   const { ws, host } = makeWorkspace(model, fixture.effort);
   const tools = fixture.tools ? panelTools(fixture.tools, fixture.instructions) : null;

@@ -1,6 +1,6 @@
 // The real Server in-process and the models its backends offer: the list a
-// client gets, what is saved of it, what a restart starts from. No session
-// runs here.
+// client gets, what is saved of it, what a restart starts from, when the two
+// CLIs are asked. Their readers are stand-ins and no session runs.
 import { describe, it, expect, afterEach, vi } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
@@ -16,6 +16,7 @@ vi.mock("../../src/server/quota", () => ({
 }));
 
 import { Server } from "../../src/server/server";
+import { ClaudeSession } from "../../src/session/claude";
 import {
   MODEL_OPTIONS,
   acpOffer,
@@ -23,17 +24,29 @@ import {
   type Backend,
   type ModelOption,
 } from "../../src/config/presets";
-import { loadSettings, saveSettings } from "../../src/workspace/state";
+import {
+  closeHistory,
+  loadSettings,
+  saveIndex,
+  saveSettings,
+  saveWorkspace,
+} from "../../src/workspace/state";
+import type { Workspace } from "../../src/workspace/workspace";
 
 const BACKENDS: Backend[] = ["claude", "codex", "cursor", "agy", "dsh", "codebuddy"];
 const home = process.env.HOME;
+const sdk = ClaudeSession.sdk;
 const stops: Array<() => void> = [];
 const bases: string[] = [];
 
 afterEach(() => {
   for (const stop of stops.splice(0)) stop();
   for (const b of BACKENDS) setOfferedModels(b, []);
+  Server.modelReaders = null;
+  ClaudeSession.sdk = sdk;
   process.env.HOME = home;
+  vi.restoreAllMocks();
+  vi.useRealTimers();
   for (const b of bases.splice(0)) fs.rmSync(b, { recursive: true, force: true });
 });
 
@@ -42,7 +55,8 @@ const until = async (cond: () => boolean, what: string) => {
   if (!cond()) throw new Error(`timed out waiting for ${what}`);
 };
 
-function scratch(): { base: string; web: string } {
+// An empty base dir, or one with the workspace "ws-h" and no agent.
+function scratch(workspace = false): { base: string; web: string } {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "agent-team-server-models-"));
   bases.push(base);
   const web = path.join(base, "web");
@@ -51,6 +65,26 @@ function scratch(): { base: string; web: string } {
   fs.writeFileSync(path.join(web, "index.html"), "<html></html>");
   fs.writeFileSync(path.join(base, "config.toml"), "");
   process.env.HOME = path.join(base, "home");
+  ClaudeSession.sdk = {
+    query: () => {
+      throw new Error("real Claude SDK reached from a unit test");
+    },
+  };
+  if (workspace) {
+    fs.mkdirSync(path.join(base, ".agent-team", "cache", "workspaces"), { recursive: true });
+    saveWorkspace(base, {
+      id: "ws-h",
+      name: "h",
+      project: "p",
+      hostId: "local",
+      cwd: base,
+      agents: [],
+      createdAt: Date.now(),
+      messages: [],
+    });
+    saveIndex(base, ["ws-h"]);
+    closeHistory(base);
+  }
   return { base, web };
 }
 
@@ -70,9 +104,19 @@ async function start(base: string, web: string) {
     server.close();
   };
   stops.push(stop);
+  const send = (m: Record<string, unknown>) => ws.send(JSON.stringify(m));
   const init = frames.find((f) => f.type === "init")!;
   const models = (init.config as { models: ModelOption[] }).models;
-  return { frames, models, stop };
+  const told = () =>
+    frames.filter((f) => f.type === "models").map((f) => f.models as ModelOption[]);
+  const add = async (name: string, model: string) => {
+    send({ type: "add_agent", workspaceId: "ws-h", name, model, avatar: "x", color: "#888" });
+    const added = (f: Record<string, unknown>) =>
+      f.type === "agent_added" && (f.agent as { name: string }).name === name;
+    await until(() => frames.some(added), `agent ${name}`);
+    return frames.find(added)!.agent as { id: string; effort?: string; effortLevels: string[] };
+  };
+  return { server, frames, models, told, send, add, stop };
 }
 
 const sol: ModelOption = {
@@ -82,8 +126,35 @@ const sol: ModelOption = {
   effortLevels: ["low", "ultra"],
   defaultEffort: "low",
 };
+const opus6: ModelOption = {
+  id: "claude-opus-6",
+  label: "Claude Opus 6",
+  backend: "claude",
+  effortLevels: ["low", "high"],
+  fast: false,
+};
 const of = (models: ModelOption[], backend: Backend) =>
   models.filter((m) => m.backend === backend).map((m) => m.id);
+
+// Readers that answer what a test puts in `says`, and count their calls.
+function readers() {
+  const says: { claude: ModelOption[] | null; codex: ModelOption[] | null } = {
+    claude: null,
+    codex: null,
+  };
+  const asked = { claude: [] as NodeJS.ProcessEnv[], codex: 0 };
+  Server.modelReaders = {
+    claude: (env) => {
+      asked.claude.push(env ?? {});
+      return Promise.resolve(says.claude);
+    },
+    codex: () => {
+      asked.codex++;
+      return Promise.resolve(says.codex);
+    },
+  };
+  return { says, asked };
+}
 
 describe("the models the backends offer", () => {
   it("gives a client the hand-kept list when no backend was ever heard from", async () => {
@@ -96,7 +167,7 @@ describe("the models the backends offer", () => {
   it("starts from what each backend said last, and tells and saves what one says now", async () => {
     const { base, web } = scratch();
     saveSettings(base, { defaultAccount: "work", models: { codex: [sol] } });
-    const { frames, models, stop } = await start(base, web);
+    const { models, told, stop } = await start(base, web);
     // Codex as it last said; the others as the hand-kept list has them.
     expect(of(models, "codex")).toEqual(["gpt-6.2-sol"]);
     expect(models.find((m) => m.id === "gpt-6.2-sol")).toEqual(sol);
@@ -104,19 +175,19 @@ describe("the models the backends offer", () => {
 
     const xenon = acpOffer("agy", [{ value: "gemini-5-xenon", name: "Gemini 5 Xenon" }]);
     setOfferedModels("agy", xenon);
-    await until(() => frames.some((f) => f.type === "models"), "models");
-    const told = frames.find((f) => f.type === "models")!.models as ModelOption[];
-    expect(of(told, "agy")).toEqual(["agy/gemini-5-xenon"]);
+    await until(() => told().length === 1, "models");
+    expect(of(told()[0], "agy")).toEqual(["agy/gemini-5-xenon"]);
     // Each with the levels /effort takes for it: none are known for this one.
-    expect(told.find((m) => m.id === "agy/gemini-5-xenon")).toEqual({
+    expect(told()[0].find((m) => m.id === "agy/gemini-5-xenon")).toEqual({
       ...xenon[0],
       effortLevels: [],
     });
-    expect(of(told, "codex")).toEqual(["gpt-6.2-sol"]);
+    expect(of(told()[0], "codex")).toEqual(["gpt-6.2-sol"]);
     // Saved next to what settings.json already held.
     expect(loadSettings(base)).toEqual({
       defaultAccount: "work",
       models: { codex: [sol], agy: xenon },
+      pastModels: {},
     });
 
     // A server that closed hears no more of it.
@@ -124,4 +195,207 @@ describe("the models the backends offer", () => {
     setOfferedModels("agy", []);
     expect(loadSettings(base).models).toEqual({ codex: [sol], agy: xenon });
   });
+
+  it("gives a client each model with the effort levels it takes, from its first message on", async () => {
+    const { base, web } = scratch();
+    const xenon: ModelOption = { id: "agy/gemini-5-xenon", label: "Xenon", backend: "agy" };
+    saveSettings(base, { models: { agy: [xenon] } });
+    const { models } = await start(base, web);
+    expect(models.find((m) => m.id === xenon.id)).toEqual({ ...xenon, effortLevels: [] });
+  });
+
+  it("keeps a model a backend no longer offers known across a restart", async () => {
+    const { base, web } = scratch(true);
+    const luna: ModelOption = { ...sol, id: "gpt-6-luna", label: "GPT-6-Luna" };
+    saveSettings(base, { models: { codex: [sol, luna] } });
+    const first = await start(base, web);
+    setOfferedModels("codex", [sol]);
+    await until(() => first.told().length === 1, "models");
+    expect(loadSettings(base).pastModels).toEqual({ codex: [luna] });
+    first.stop();
+    // Everything forgotten, as in a new process.
+    for (const b of BACKENDS) setOfferedModels(b, []);
+
+    const { models, add } = await start(base, web);
+    expect(of(models, "codex")).toEqual(["gpt-6.2-sol"]);
+    // An agent on it still has the levels codex listed for it.
+    expect((await add("L", "gpt-6-luna")).effortLevels).toEqual(["low", "ultra"]);
+  });
+
+  it("starts whatever settings.json holds in place of the lists", async () => {
+    const { base, web } = scratch();
+    for (const broken of [
+      { codex: null },
+      { codex: [null, { label: "no id", backend: "codex" }, sol] },
+      { codex: "gpt-6.2-sol", claude: 3 },
+      "models",
+    ]) {
+      saveSettings(base, { models: broken as never, pastModels: broken as never });
+      const { models, stop } = await start(base, web);
+      const kept = Array.isArray((broken as { codex?: unknown }).codex);
+      expect(of(models, "codex")).toEqual(kept ? ["gpt-6.2-sol"] : of(MODEL_OPTIONS, "codex"));
+      expect(of(models, "claude")).toEqual(of(MODEL_OPTIONS, "claude"));
+      stop();
+    }
+  });
+
+  it("goes on when the list cannot be saved: the clients are told all the same", async () => {
+    const { base, web } = scratch(true);
+    const { told } = await start(base, web);
+    const cache = path.join(base, ".agent-team", "cache");
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    fs.chmodSync(cache, 0o500);
+    try {
+      // From inside a session's start: nothing is thrown at it.
+      setOfferedModels("codex", [sol]);
+    } finally {
+      fs.chmodSync(cache, 0o700);
+    }
+    await until(() => told().length === 1, "models");
+    expect(of(told()[0], "codex")).toEqual(["gpt-6.2-sol"]);
+    expect(error.mock.calls[0][0]).toContain("[models] not saved");
+    expect(loadSettings(base).models).toBeUndefined();
+  });
+
+  it("starts a new agent at the hand-kept effort only while its backend lists that level", async () => {
+    const { base, web } = scratch(true);
+    // Opus 5.5 as a CLI that no longer has xhigh would list it; Opus 5, which
+    // only the retired entries name, with it.
+    saveSettings(base, {
+      models: {
+        claude: [
+          { id: "claude-opus-5-5", label: "Opus 5.5", backend: "claude", effortLevels: ["low"] },
+          { id: "claude-opus-5", label: "Opus 5", backend: "claude", effortLevels: ["xhigh"] },
+        ],
+      },
+    });
+    const { add } = await start(base, web);
+    expect((await add("A", "claude-opus-5-5")).effort).toBeNull();
+    expect((await add("B", "claude-opus-5")).effort).toBe("xhigh");
+  });
+
+  it("sends the agents of a backend anew when its models change: their rows carry the levels", async () => {
+    const { base, web } = scratch(true);
+    const { frames, add } = await start(base, web);
+    const xenon = await add("X", "agy/gemini-5-xenon");
+    const opus = await add("O", "claude-opus-5-5");
+    expect(xenon.effortLevels).toEqual([]);
+    const updated = () =>
+      frames
+        .filter((f) => f.type === "agent_updated")
+        .map((f) => f.agent as { id: string; effortLevels: string[] });
+    // A session elsewhere ran on the model: agy listed its levels.
+    setOfferedModels(
+      "agy",
+      acpOffer("agy", [{ value: "gemini-5-xenon" }], undefined, {
+        value: "gemini-5-xenon",
+        levels: ["low", "high"],
+      }),
+    );
+    await until(() => updated().length > 0, "agent_updated");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(updated()).toEqual([
+      expect.objectContaining({ id: xenon.id, effortLevels: ["low", "high"] }),
+    ]);
+    expect(updated().some((a) => a.id === opus.id)).toBe(false);
+  });
+
+  it("names a lead the models its backends list now", async () => {
+    const { base, web } = scratch();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const { server, frames, send } = await start(base, web);
+    const root = path.join(base, "repo");
+    fs.mkdirSync(root);
+    send({ type: "create_project", name: "repo", path: root });
+    const created = () =>
+      frames.find(
+        (f) => f.type === "workspace_created" && (f.workspace as { cwd: string }).cwd === root,
+      );
+    await until(() => created() !== undefined, "the new lead");
+    const lead = (server as unknown as { workspaces: Map<string, Workspace> }).workspaces.get(
+      (created()!.workspace as { id: string }).id,
+    )!;
+    const described = () =>
+      (
+        lead.agents.values().next().value!.session as unknown as {
+          panelTools: { tools: Array<{ name: string; description: string }> };
+        }
+      ).panelTools.tools.find((t) => t.name === "start_session")!.description;
+    expect(described()).not.toContain("gpt-6.2-sol");
+    setOfferedModels("codex", [sol]);
+    expect(described()).toContain("gpt-6.2-sol");
+    expect(described()).not.toContain("gpt-5.5");
+  });
+});
+
+describe("the models claude and codex are asked for", () => {
+  it("asks both at its start and takes each answer for its own backend", async () => {
+    const { base, web } = scratch();
+    const { says, asked } = readers();
+    says.claude = [opus6];
+    says.codex = [sol];
+    // Answered before the client is there: its first message has them.
+    const { models } = await start(base, web);
+    expect([asked.claude.length, asked.codex]).toEqual([1, 1]);
+    expect(of(models, "claude")).toEqual(["claude-opus-6", "deepseek-v4-pro", "deepseek-v4-flash"]);
+    expect(of(models, "codex")).toEqual(["gpt-6.2-sol"]);
+    expect(loadSettings(base).models).toEqual({ claude: [opus6], codex: [sol] });
+  });
+
+  it("asks again every six hours, till it closes, and keeps the last answer where there is none", async () => {
+    const { base, web } = scratch();
+    const { says, asked } = readers();
+    const every = vi.spyOn(globalThis, "setInterval");
+    const cleared = vi.spyOn(globalThis, "clearInterval");
+    const { told, stop } = await start(base, web);
+    expect(asked.codex).toBe(1);
+    const at = every.mock.calls.findIndex(([, ms]) => ms === 6 * 3600_000);
+    expect(at).not.toBe(-1);
+    const tick = every.mock.calls[at][0] as () => void;
+
+    says.claude = [opus6];
+    says.codex = [sol];
+    tick();
+    await until(() => told().length === 2, "both lists");
+    expect([asked.claude.length, asked.codex]).toEqual([2, 2]);
+
+    // An empty answer, or none: what each said last stays, and nobody is told.
+    says.claude = [];
+    says.codex = null;
+    tick();
+    await until(() => asked.codex === 3, "the third asking");
+    await new Promise((r) => setTimeout(r, 30));
+    expect(told()).toHaveLength(2);
+    expect(loadSettings(base).models).toEqual({ claude: [opus6], codex: [sol] });
+
+    stop();
+    expect(cleared.mock.calls.map(([timer]) => timer)).toContain(every.mock.results[at].value);
+  });
+
+  it("asks anew when the config names another binary or another default account, not for any other change", async () => {
+    const { base, web } = scratch();
+    const { asked } = readers();
+    const { server, send } = await start(base, web);
+    expect(asked.codex).toBe(1);
+    expect(asked.claude[0].CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
+    const config = path.join(base, "config.toml");
+    // fs.watchFile polls every two seconds.
+    const reload = async (text: string, n: number) => {
+      fs.writeFileSync(config, text);
+      fs.utimesSync(config, new Date(), new Date(Date.now() + n * 5000));
+      await new Promise((r) => setTimeout(r, 2600));
+    };
+    const accounts = '[accounts.work]\noauth_token = "tok-work"\n';
+    await reload(accounts, 1);
+    expect(asked.codex).toBe(1);
+
+    await reload(`${accounts}[executables]\ncodex = "bundled"\n`, 2);
+    expect(asked.codex).toBe(2);
+
+    // Claude is asked as the default account's sessions run.
+    send({ type: "set_default_account", account: "work" });
+    await until(() => asked.codex === 3, "asked as the account");
+    expect(asked.claude.at(-1)!.CLAUDE_CODE_OAUTH_TOKEN).toBe("tok-work");
+    expect((server as unknown as { defaultAccount: string }).defaultAccount).toBe("work");
+  }, 15_000);
 });

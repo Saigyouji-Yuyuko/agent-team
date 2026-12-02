@@ -344,9 +344,14 @@ export class AcpAgentSession extends EventEmitter {
   }
 
   private noteConfig(options: ConfigOption[] | undefined): void {
-    if (!options?.length) return;
-    this.options = options;
-    // The models the agent offers are the picker's list for it.
+    if (options?.length) this.options = options;
+  }
+
+  // The models the agent offers are the picker's list for it, told once the
+  // session stands at its own model: dsh lists the model a new session
+  // starts at only until the session is moved off it. With them the effort
+  // levels of that model, where the options name any.
+  private offerModels(): void {
     const model = this.option("model", "model");
     const choices = model ? optionChoices(model) : [];
     if (!model || !choices.length) return;
@@ -354,10 +359,12 @@ export class AcpAgentSession extends EventEmitter {
     const backend = this.agent.name as Backend;
     setOfferedModels(
       backend,
-      acpOffer(backend, choices, this.agent.modelId, {
-        value: model.currentValue,
-        levels: effort ? optionValues(effort) : [],
-      }),
+      acpOffer(
+        backend,
+        choices,
+        this.agent.modelId,
+        effort && { value: model.currentValue, levels: optionValues(effort) },
+      ),
     );
   }
 
@@ -389,6 +396,7 @@ export class AcpAgentSession extends EventEmitter {
     if (effort && level && level !== effort.currentValue && optionValues(effort).includes(level)) {
       await set(effort, level);
     }
+    this.offerModels();
   }
 
   // --- turns -----------------------------------------------------------------
@@ -536,6 +544,7 @@ export class AcpAgentSession extends EventEmitter {
     const u = params.update as SessionUpdate;
     if (u.sessionUpdate === "config_option_update") {
       this.noteConfig(u.configOptions);
+      this.offerModels();
       return;
     }
     // The context after each model call; a prompt's usage, where the agent

@@ -3,6 +3,7 @@ import { Workspace, Message, WorkspaceCallbacks } from "../../src/workspace/work
 import { HostRegistry } from "../../src/session/host";
 import { StreamEvent } from "../../src/session/claude";
 import { FakeHost, FakeSession } from "./fakes";
+import { claudeOffer, setOfferedModels } from "../../src/config/presets";
 
 function makeWorkspace(model = "claude-fable-5") {
   const host = new FakeHost();
@@ -671,6 +672,33 @@ describe("fast mode and goal commands", () => {
     expect(session.sent).toEqual([]);
   });
 
+  it("/fast still turns off on a model its CLI lists no Fast mode for any more", async () => {
+    const { ws, session } = makeWorkspace("claude-fable-5");
+    await ws.sendMessage("/fast on");
+    expect(session.getState().config.fast).toBe(true);
+    try {
+      setOfferedModels(
+        "claude",
+        claudeOffer([
+          { value: "claude-fable-5", displayName: "Fable 5", supportedEffortLevels: ["low"] },
+        ]),
+      );
+      await ws.sendMessage("/fast on");
+      expect(lastReply(ws).content).toContain("does not support fast mode");
+      expect(session.getState().config.fast).toBe(true);
+      await ws.sendMessage("/fast off");
+      expect(lastReply(ws).content).toContain("turned **off**");
+      expect(session.getState().config.fast).toBeUndefined();
+      expect(ws.agentInfo(ws.resolveAgent("A")!).fast).toBe(false);
+      // Off, it is as any model without it.
+      await ws.sendMessage("/fast");
+      expect(lastReply(ws).content).toContain("does not support fast mode");
+      expect(session.getState().config.fast).toBeUndefined();
+    } finally {
+      setOfferedModels("claude", []);
+    }
+  });
+
   it("/goal records the objective and asks the codex agent to create it", async () => {
     const { ws, session } = makeWorkspace("gpt-6-astra");
     await ws.sendMessage("/goal");
@@ -1106,6 +1134,30 @@ describe("/model", () => {
     expect(ws.getInfo(false).agents[0].effortLevels).toEqual([]);
     await ws.sendMessage("/effort high");
     expect(session.getState().config.effort).toBeUndefined();
+  });
+
+  it("offers what the backend lists, and warns of a model that list lacks", async () => {
+    try {
+      setOfferedModels("codex", [
+        { id: "gpt-6.2-sol", label: "GPT-6.2-Sol", backend: "codex", effortLevels: ["low"] },
+      ]);
+      // An agent on a model codex no longer lists is still named by its label.
+      const { ws } = makeWorkspace("gpt-5.5");
+      await ws.sendMessage("/model");
+      expect(reply(ws)).toContain("runs on **GPT-5.5** (`gpt-5.5`)");
+      expect(reply(ws)).toContain("Available: `gpt-6.2-sol`\n");
+
+      await ws.sendMessage("/model gpt-6.2-sol");
+      expect(reply(ws)).toContain("moves from GPT-5.5 to **GPT-6.2-Sol**");
+      expect(reply(ws)).not.toContain("is not in the model list");
+
+      // One the hand-kept list has and codex does not offer.
+      await ws.sendMessage("/model gpt-6-astra");
+      expect(reply(ws)).toContain("moves from GPT-6.2-Sol to **GPT-6 Astra**");
+      expect(reply(ws)).toContain("`gpt-6-astra` is not in the model list");
+    } finally {
+      setOfferedModels("codex", []);
+    }
   });
 
   it("stays within its backend, and warns about a model the list does not know", async () => {

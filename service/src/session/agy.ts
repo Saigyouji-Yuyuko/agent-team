@@ -575,11 +575,11 @@ export class AgySession extends EventEmitter {
     const choices = model ? optionChoices(model) : [];
     if (!model || !choices.length) return;
     const effort = options?.find((o) => o.id === "thought_level");
-    const levels = effort ? optionChoices(effort).map((c) => c.value) : [];
-    setOfferedModels(
-      "agy",
-      acpOffer("agy", choices, undefined, { value: model.currentValue, levels }),
-    );
+    const current = effort && {
+      value: model.currentValue,
+      levels: optionChoices(effort).map((c) => c.value),
+    };
+    setOfferedModels("agy", acpOffer("agy", choices, undefined, current));
   }
 
   private async applyConfig(client: AppServerClient): Promise<void> {

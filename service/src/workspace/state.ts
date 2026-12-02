@@ -186,8 +186,10 @@ export interface RuntimeSettings {
   defaultAccount?: string | null;
   // Last slash-command list reported by the Claude SDK (see Server.commands).
   commands?: CommandInfo[];
-  // The models each backend last said it offers (presets.ts: offeredModels).
+  // The models each backend last said it offers, and those it offered once
+  // and no longer does (presets.ts: offeredModels, pastModels).
   models?: Partial<Record<Backend, ModelOption[]>>;
+  pastModels?: Partial<Record<Backend, ModelOption[]>>;
 }
 
 function settingsPath(baseDir: string): string {

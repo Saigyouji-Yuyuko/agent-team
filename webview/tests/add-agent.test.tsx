@@ -47,6 +47,53 @@ const dialog = () => {
 };
 
 describe("adding an agent", () => {
+  it("adds the model and effort it shows when a backend's new list lost the ones chosen", () => {
+    const onAdd = vi.fn();
+    const props = {
+      presets: [{ name: "Kisara", avatar: "k.jpg", color: "#D8A0D8" }],
+      accounts: [],
+      onClose: () => {},
+      onAdd,
+    };
+    const utils = render(<AddAgentDialog {...props} models={models} />);
+    const model = () => utils.getByText("Model").parentElement!.querySelector("select")!;
+    const effort = () => utils.queryByLabelText("Reasoning effort") as HTMLSelectElement | null;
+    fireEvent.change(model(), { target: { value: "agy/gemini-4-carbon" } });
+    fireEvent.change(effort()!, { target: { value: "high" } });
+    // A `models` message while the dialog is open: Carbon lost the level.
+    const carbon: ModelOption = {
+      ...models[3],
+      effortLevels: ["low", "medium"],
+      effort: undefined,
+    };
+    utils.rerender(<AddAgentDialog {...props} models={[models[0], carbon]} />);
+    expect(model().value).toBe("agy/gemini-4-carbon");
+    expect(effort()!.value).toBe("");
+    fireEvent.click(utils.getByText("Add"));
+    expect(onAdd.mock.calls[0].slice(1)).toEqual([
+      "agy/gemini-4-carbon",
+      "k.jpg",
+      "#D8A0D8",
+      undefined,
+      undefined,
+    ]);
+    // Then agy lists another model in its place.
+    const xenon: ModelOption = { id: "agy/gemini-5-xenon", label: "Xenon", backend: "agy" };
+    utils.rerender(<AddAgentDialog {...props} models={[models[0], xenon]} />);
+    expect(model().value).toBe("claude-opus-5-5");
+    // Opus has the level that was chosen.
+    expect(effort()!.value).toBe("high");
+    fireEvent.click(utils.getByText("Add"));
+    expect(onAdd.mock.calls[1]).toEqual([
+      "Kisara",
+      "claude-opus-5-5",
+      "k.jpg",
+      "#D8A0D8",
+      undefined,
+      "high",
+    ]);
+  });
+
   it("offers the effort levels of the model chosen, its default first", () => {
     const d = dialog();
     expect(d.levels()).toEqual(["default", "low", "medium", "high", "xhigh", "max"]);

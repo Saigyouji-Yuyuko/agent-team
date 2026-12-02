@@ -1,7 +1,7 @@
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { AGENT_PRESETS, effortLevelsForModel, modelOptions } from "../config/presets";
+import { AGENT_PRESETS, effortLevelsForModel, knownModel, modelOptions } from "../config/presets";
 import { resolveWorkspacePath } from "../repo/dirs";
 import { gitCommitsSince, gitHead, gitStatus, gitWorktrees, repositoryRoot } from "../repo/git";
 import type { EntryInfo, EntryKind, SessionRow, SqlValue } from "../workspace/history-index";
@@ -180,14 +180,15 @@ export class ProjectManager {
   // configured one where a lead may run on it, its effort where it has it.
   private defaultModel(): { model: string; effort?: string } {
     const { model, effort } = this.host.projectDefaults?.() ?? {};
-    if (!model || !panelModels().includes(model)) return { model: LEAD_MODEL };
+    // One its backend no longer lists is still the user's choice.
+    if (!model || !knownModel(model)) return { model: LEAD_MODEL };
     return { model, ...(effort && effortLevelsForModel(model).includes(effort) && { effort }) };
   }
 
   create(name: string, root: string, model?: string): Project {
     const defaults = this.defaultModel();
     model ??= defaults.model;
-    if (!panelModels().includes(model)) {
+    if (!this.workerModels().includes(model)) {
       throw new Error(`Unknown model for a lead: ${model}`);
     }
     const taken = this.store.list().find((p) => p.root === root);
@@ -495,6 +496,16 @@ export class ProjectManager {
   private workerModels(): string[] {
     const first = this.defaultModel().model;
     return [first, ...panelModels().filter((m) => m !== first)];
+  }
+
+  // A backend lists other models now: a lead's tools name the ones it may
+  // start workers on. A running session takes them with its next process.
+  modelsChanged(): void {
+    for (const w of this.host.workspaces()) {
+      if (w.projectLink?.role !== "lead") continue;
+      const tools = this.toolsFor(w);
+      for (const a of w.agents.values()) a.session.setPanelTools?.(tools);
+    }
   }
 
   // The tools a project workspace's agents get: the lead's or a worker's.

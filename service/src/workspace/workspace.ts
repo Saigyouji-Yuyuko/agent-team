@@ -1076,15 +1076,17 @@ export class Workspace {
   private handleFastCommand(arg: string, agent: AgentEntry): string {
     const model = agent.info.model;
     const name = agent.info.name;
-    if (!supportsFastMode(model) || !agent.session.setFastMode) {
-      return `**${name}** (${model}) does not support fast mode.`;
-    }
+    const lacks = `**${name}** (${model}) does not support fast mode.`;
     const current = Boolean(agent.session.getState().config.fast);
+    // What is on can still be turned off: the model's CLI may list no Fast
+    // mode for it any more.
+    if (!agent.session.setFastMode || (!supportsFastMode(model) && !current)) return lacks;
     const want = arg === "" ? !current : arg.toLowerCase();
     if (want !== true && want !== false && want !== "on" && want !== "off") {
       return `Usage: \`/fast [on|off]\` — fast mode for **${name}** is currently **${current ? "on" : "off"}**.`;
     }
     const on = want === true || want === "on";
+    if (on && !supportsFastMode(model)) return lacks;
     if (on === current) {
       return `Fast mode for **${name}** is already **${on ? "on" : "off"}**.`;
     }

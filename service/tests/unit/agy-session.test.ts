@@ -2063,4 +2063,31 @@ describe("the models agy offers", () => {
     expect(effortLevelsForModel("agy/gemini-4-neon")).toEqual(["low", "medium", "high", "xhigh"]);
     expect(effortLevelsForModel("agy/claude-opus-5-5")).toEqual([]);
   });
+
+  it("keeps the list agy offered when a later session's model option lists nothing", async () => {
+    setOfferedModels("agy", [
+      { id: "agy/gemini-5-xenon", label: "Gemini 5 Xenon", backend: "agy" },
+    ]);
+    const configOptions = [
+      { id: "model", category: "model", currentValue: "gemini-5-xenon", options: [] },
+    ];
+    fake.handlers["session/new"] = () => ({ sessionId: "s1", configOptions });
+    fake.handlers["session/set_config_option"] = () => ({ configOptions });
+    const { s } = session("agy/gemini-5-xenon", undefined);
+    void s.send("hi");
+    await flush();
+    expect(listed()).toEqual(["agy/gemini-5-xenon"]);
+  });
+
+  it("leaves a model's levels as they were where the options name no thought level", async () => {
+    const configOptions = [offered("gemini-4-neon", [])[0]];
+    fake.handlers["session/new"] = () => ({ sessionId: "s1", configOptions });
+    fake.handlers["session/set_config_option"] = () => ({ configOptions });
+    const { s } = session("agy/gemini-4-neon", undefined);
+    void s.send("hi");
+    await flush();
+    expect(listed()).toContain("agy/gemini-pro-orchestrator");
+    // The hand-kept levels of Neon, which the session sets its level by.
+    expect(effortLevelsForModel("agy/gemini-4-neon")).toEqual(["low", "medium", "high", "xhigh"]);
+  });
 });

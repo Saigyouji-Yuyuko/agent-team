@@ -9,6 +9,7 @@ import {
   effortLevelsForModel,
   findModelOption,
   modelOptions,
+  onModelsChanged,
   setOfferedModels,
 } from "../../src/config/presets";
 
@@ -742,22 +743,148 @@ describe("the models an ACP agent offers", () => {
     void s.send("hi");
     await flush();
     expect(listed("codebuddy")).toEqual(["codebuddy/auto", "codebuddy/glm-5", "codebuddy/default"]);
+    // Its options name no effort: nothing is said of the model's levels.
     expect(findModelOption("codebuddy/auto")).toEqual({
       id: "codebuddy/auto",
       label: "Auto",
       backend: "codebuddy",
-      effortLevels: [],
+    });
+    expect(effortLevelsForModel("codebuddy/auto")).toEqual([]);
+  });
+
+  // dsh 0.2.2 lists the model a new session starts at (its shipped default,
+  // gone from its catalog) only until the session is moved off it.
+  const value = (id: string) => JSON.stringify(["deepseek-official", id]);
+  const asDsh = () => {
+    const options = (current: string) => [
+      {
+        id: "model",
+        category: "model",
+        currentValue: value(current),
+        options: [
+          {
+            group: "deepseek-official",
+            name: "DeepSeek",
+            options: [
+              ...(current === "deepseek-v4-flash"
+                ? [{ value: value(current), name: current }]
+                : []),
+              { value: value("deepseek-flash"), name: "DeepSeek-V4.1-Flash" },
+              { value: value("deepseek-v4-pro"), name: "DeepSeek-V4-Pro" },
+            ],
+          },
+        ],
+      },
+      {
+        id: "reasoning_effort",
+        category: "thought_level",
+        currentValue: "high",
+        options: ["off", "low", "high", "max"].map((v) => ({ value: v })),
+      },
+    ];
+    let current = "deepseek-v4-flash";
+    fake.handlers["session/new"] = () => {
+      current = "deepseek-v4-flash";
+      return { sessionId: "s1", configOptions: options(current) };
+    };
+    fake.handlers["session/set_config_option"] = (p) => {
+      if (p.configId === "model") current = (JSON.parse(p.value as string) as string[])[1];
+      return { configOptions: options(current) };
+    };
+  };
+
+  it("says what dsh offers once the session stands at its model, not what it started at", async () => {
+    asDsh();
+    const lists: string[][] = [];
+    const off = onModelsChanged(() => lists.push(listed("dsh")));
+    try {
+      void dsh("dsh/deepseek-flash").s.send("hi");
+      await flush();
+      void dsh("dsh/deepseek-v4-pro").s.send("hi");
+      await flush();
+      // Once, at the first session; the second finds nothing new but its model's levels.
+      expect(lists[0]).toEqual(["dsh/deepseek-flash", "dsh/deepseek-v4-pro"]);
+      expect(lists.flat()).not.toContain("dsh/deepseek-v4-flash");
+      expect(lists).toHaveLength(2);
+      const again = lists.length;
+      void dsh("dsh/deepseek-flash").s.send("hi");
+      await flush();
+      expect(lists).toHaveLength(again);
+    } finally {
+      off();
+    }
+  });
+
+  it("lists the model dsh starts at while a session stays on it", async () => {
+    asDsh();
+    void dsh("dsh/deepseek-v4-flash", undefined).s.send("hi");
+    await flush();
+    expect(listed("dsh")).toEqual([
+      "dsh/deepseek-v4-flash",
+      "dsh/deepseek-flash",
+      "dsh/deepseek-v4-pro",
+    ]);
+    void dsh("dsh/deepseek-flash").s.send("hi");
+    await flush();
+    // Off the picker again, and still known to the agent that runs on it.
+    expect(listed("dsh")).toEqual(["dsh/deepseek-flash", "dsh/deepseek-v4-pro"]);
+    expect(findModelOption("dsh/deepseek-v4-flash")).toMatchObject({
+      label: "deepseek-v4-flash",
+      effortLevels: ["off", "low", "high", "max"],
     });
   });
 
-  it("keeps the list when a session's options name no models", async () => {
-    fake.handlers["session/new"] = () => ({
-      sessionId: "s1",
-      configOptions: [{ id: "reasoning_effort", category: "thought_level", currentValue: "high" }],
-    });
-    const { s } = dsh();
+  it("takes what the agent says it offers in the middle of a turn", async () => {
+    asDsh();
+    const { s } = dsh("dsh/deepseek-flash");
     void s.send("hi");
     await flush();
-    expect(listed("dsh")).toEqual(["dsh/deepseek-v4-pro", "dsh/deepseek-flash"]);
+    fake.update({
+      sessionUpdate: "config_option_update",
+      configOptions: [
+        {
+          id: "model",
+          category: "model",
+          currentValue: value("deepseek-v5"),
+          options: [{ value: value("deepseek-v5"), name: "DeepSeek-V5" }],
+        },
+      ],
+    });
+    await flush();
+    expect(listed("dsh")).toEqual(["dsh/deepseek-v5"]);
+  });
+
+  // A session whose every answer carries these options.
+  const answering = (configOptions: unknown[]) => {
+    fake.handlers["session/new"] = () => ({ sessionId: "s1", configOptions });
+    fake.handlers["session/set_config_option"] = () => ({ configOptions });
+  };
+
+  it("keeps the list a backend offered when a later session's options name no models", async () => {
+    setOfferedModels("dsh", [{ id: "dsh/deepseek-v5", label: "DeepSeek-V5", backend: "dsh" }]);
+    answering([{ id: "reasoning_effort", category: "thought_level", currentValue: "high" }]);
+    void dsh().s.send("hi");
+    await flush();
+    expect(listed("dsh")).toEqual(["dsh/deepseek-v5"]);
+    // A model option that lists nothing.
+    answering([{ id: "model", category: "model", currentValue: "", options: [] }]);
+    void dsh().s.send("hi");
+    await flush();
+    expect(listed("dsh")).toEqual(["dsh/deepseek-v5"]);
+  });
+
+  it("lists no model for a choice without a value", async () => {
+    const v5 = value("deepseek-v5");
+    answering([
+      {
+        id: "model",
+        category: "model",
+        currentValue: v5,
+        options: [{ name: "DeepSeek" }, { value: v5, name: "DeepSeek-V5" }],
+      },
+    ]);
+    void dsh("dsh/deepseek-v5", undefined).s.send("hi");
+    await flush();
+    expect(listed("dsh")).toEqual(["dsh/deepseek-v5"]);
   });
 });
