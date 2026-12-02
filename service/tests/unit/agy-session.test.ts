@@ -243,6 +243,88 @@ describe("AgySession", () => {
     expect(s.runState).toBe("idle");
   });
 
+  it("takes a message into the running turn as a prompt of its own, which agy answers the first for", async () => {
+    const { s, events, states } = session();
+    const steered: string[] = [];
+    s.on("steered", (id: string) => steered.push(id));
+    expect(s.canSteer).toBe(false);
+    expect(await s.steer("too early", "m0")).toBe(false);
+    void s.send("go");
+    await flush();
+    fake.update(agent("working"));
+    fake.update(command("c1", "sleep 9", "in_progress"));
+    expect(s.canSteer).toBe(true);
+    const taken = s.steer("and say banana", "m1");
+    expect(await taken).toBe(true);
+    expect(steered).toEqual(["m1"]);
+    expect(fake.sent("session/prompt").map((p) => p.prompt)).toEqual([
+      [{ type: "text", text: "go" }],
+      [{ type: "text", text: "and say banana" }],
+    ]);
+    // Still the turn the first prompt started: no result of its own.
+    expect(s.isRunning).toBe(true);
+    expect(events.map((e) => e.kind)).toEqual(["text_delta", "tool_use"]);
+    fake.turn([command("c1", "sleep 9", "completed", "ok"), agent("banana")]);
+    await flush();
+    expect(events.map((e) => e.kind)).toEqual([
+      "text_delta",
+      "tool_use",
+      "tool_result",
+      "text_delta",
+      "result",
+    ]);
+    // The reply under the steered message starts its text anew.
+    expect(events[3].content).toBe("banana");
+    expect(states).toEqual(["working", "idle"]);
+    expect(s.usage.turns).toBe(1);
+    // Both prompts' usage: the fake's 7 for the one taken over, 100 for the last.
+    expect(s.usage.input_tokens).toBe(107);
+  });
+
+  it("takes a second steered message over the first, and none once Stop was asked", async () => {
+    const { s, events } = session();
+    const steered: string[] = [];
+    s.on("steered", (id: string) => steered.push(id));
+    void s.send("go");
+    await flush();
+    expect(await s.steer("one", "m1")).toBe(true);
+    expect(await s.steer("two", "m2")).toBe(true);
+    expect(steered).toEqual(["m1", "m2"]);
+    expect(await s.steer("/compact", "m3")).toBe(false);
+    expect(await s.interrupt()).toBe(true);
+    expect(s.canSteer).toBe(false);
+    expect(await s.steer("three", "m4")).toBe(false);
+    expect(fake.sent("session/prompt")).toHaveLength(3);
+    fake.turn([], "cancelled");
+    await flush();
+    expect(events.at(-1)).toMatchObject({ kind: "result", interrupted: true });
+    expect(events.filter((e) => e.kind === "result")).toHaveLength(1);
+  });
+
+  it("gives a steered message back when agy exits before taking it, or answers it out of turn", async () => {
+    const { s, events } = session();
+    const steered: string[] = [];
+    s.on("steered", (id: string) => steered.push(id));
+    void s.send("go");
+    await flush();
+    // An agy that leaves the running prompt open as another comes.
+    const open: Array<(r: unknown) => void> = [];
+    fake.handlers["session/prompt"] = () => new Promise((r) => open.push(r));
+    const refused = s.steer("one", "m1");
+    await flush();
+    open[0]({ stopReason: "end_turn" });
+    expect(await refused).toBe(false);
+    expect(s.isRunning).toBe(true);
+    const lost = s.steer("two", "m2");
+    await flush();
+    fake.exit();
+    expect(await lost).toBe(false);
+    await flush();
+    expect(steered).toEqual([]);
+    expect(events.map((e) => e.kind)).toEqual(["error"]);
+    expect(s.isRunning).toBe(false);
+  });
+
   it("resumes the conversation in a new process, and loads it when agy cannot resume it", async () => {
     const restored = AgySession.fromState({
       sessionId: "s1",
@@ -1665,7 +1747,7 @@ describe("the workspace and an agy agent's tasks", () => {
     return /as task (\S+),/.exec(text)![1];
   };
 
-  it("sends a message queued during the turn with a task's end ahead of it: no wake-up of its own", async () => {
+  it("takes a message sent during the turn into it with a task's end ahead of it: no wake-up of its own", async () => {
     const { ws, s } = workspace();
     void ws.sendMessage("go");
     await flush();
@@ -1673,9 +1755,11 @@ describe("the workspace and an agy agent's tasks", () => {
     await until(() => !s.backgroundTaskList.length);
     void ws.sendMessage("next");
     await flush();
-    expect(ws.messages.find((m) => m.content === "next")?.status).toBe("queued");
+    // agy took it as it came: not queued behind the turn.
+    expect(ws.messages.find((m) => m.content === "next")?.status).toBe("done");
+    expect(prompts()).toHaveLength(2);
     fake.turn([agent("started")]);
-    await until(() => prompts().length === 2);
+    await until(() => !s.isRunning);
     expect(prompts()[1]).toMatch(
       new RegExp(`^\\[agent-team panel\\] Background task ${id} [\\s\\S]*built\\n\\nnext$`),
     );
@@ -1692,6 +1776,48 @@ describe("the workspace and an agy agent's tasks", () => {
       taskId: id,
       status: "completed",
     });
+    ws.dispose();
+  });
+
+  it("starts a reply under a message agy took into the turn, a call still running staying with the first", async () => {
+    const { ws, s } = workspace();
+    void ws.sendMessage("go");
+    await flush();
+    fake.update(agent("on it"));
+    fake.update(command("c1", "sleep 9", "in_progress"));
+    void ws.sendMessage("also banana");
+    await flush();
+    expect(ws.messages.map((m) => `${m.kind} ${m.status}`)).toEqual([
+      "system done",
+      "user done",
+      "agent done",
+      "user done",
+      "agent streaming",
+    ]);
+    fake.turn([command("c1", "sleep 9", "completed", "slept"), agent("banana")]);
+    await until(() => !s.isRunning);
+    const [first, second] = ws.messages.filter((m) => m.kind === "agent");
+    expect(first.content).toBe("on it");
+    expect(first.events?.find((e) => e.kind === "tool_use")?.toolResult).toContain("slept");
+    expect(second.content).toBe("banana");
+    expect(second.events?.some((e) => e.kind === "tool_use")).toBe(false);
+    expect(prompts()).toEqual(["go", "also banana"]);
+    ws.dispose();
+  });
+
+  it("queues a slash command sent during the turn: it must lead a prompt of its own", async () => {
+    const { ws, s } = workspace();
+    void ws.sendMessage("go");
+    await flush();
+    void ws.sendMessage("/teamwork plan it");
+    await flush();
+    expect(ws.messages.at(-1)).toMatchObject({ content: "/teamwork plan it", status: "queued" });
+    expect(prompts()).toEqual(["go"]);
+    fake.turn([agent("done")]);
+    await until(() => prompts().length === 2);
+    expect(prompts()[1]).toBe("/teamwork plan it");
+    fake.turn([agent("planned")]);
+    await until(() => !s.isRunning);
     ws.dispose();
   });
 

@@ -74,8 +74,8 @@ them.
 - **Run state per agent** — idle, working, waiting on background work, or
   sleeping until a scheduled wake-up. The context figure is the size of the
   turn's last request against the model's window (Cursor reports none), not
-  a running total. A message to a working Codex agent goes into its running
-  turn.
+  a running total. A message to a working Codex or agy agent goes into
+  its running turn.
 - **Slash commands** handled by the panel itself, on top of whatever the
   Claude CLI offers: `/effort <level>`, `/fast [on|off]` (Claude fast mode /
   Codex priority tier / a Cursor model's `fast` parameter), `/goal <objective>` (Codex goals: the agent keeps

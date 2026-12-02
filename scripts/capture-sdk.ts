@@ -739,8 +739,15 @@ async function agyDriver(tape: Tape, model: string, fixture: Fixture): Promise<D
     await Promise.race([done, sleep(10_000)]);
     closed = null;
   };
+  let steers = 0;
   return {
+    // As the workspace does: a message for a running turn is steered in.
     async send(text) {
+      if (session.isRunning && session.canSteer) {
+        void session.steer(text, `steer-${++steers}`);
+        await sleep(50);
+        return;
+      }
       results = 0;
       void session.send(text);
       await sleep(50);

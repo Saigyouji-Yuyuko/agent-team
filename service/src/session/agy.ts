@@ -126,6 +126,16 @@ interface PanelTask {
   end: TaskEnd | null;
 }
 
+// A session/prompt agy has yet to answer. `steer`: the panel message it
+// carries into a running turn; `taken`: its sender's answer, until agy took
+// it.
+interface Prompt {
+  steer?: string;
+  taken?: (taken: boolean) => void;
+  // The ends of tasks it tells agy.
+  notes?: Note[];
+}
+
 // What `run` left in the background, as the recorder tapes it.
 export interface BackgroundRun {
   id: string;
@@ -195,6 +205,11 @@ export class AgySession extends EventEmitter {
   private heldPrompt = 0;
   private openAtCallEnd: string[] = [];
   private heldTimer: NodeJS.Timeout | null = null;
+  // The prompts agy has yet to answer, oldest first. One sent while another
+  // runs joins that one's turn: agy answers the earlier at once (end_turn)
+  // and goes on under the later, the model reading its message after the
+  // step it is at (agy/steer).
+  private prompts: Prompt[] = [];
   // A wake-up turn of what agy streams outside any prompt.
   private outside = false;
   private quietTimer: NodeJS.Timeout | null = null;
@@ -292,6 +307,20 @@ export class AgySession extends EventEmitter {
 
   get interruptPending(): boolean {
     return this.interruptRequested;
+  }
+
+  // A prompt of the panel's runs and agy waits on no question: a wake-up
+  // turn runs on a prompt agy holds, or on none.
+  get canSteer(): boolean {
+    return (
+      this.busy &&
+      this.prompting &&
+      this.prompts.length > 0 &&
+      !this.outside &&
+      !this.wakeOf &&
+      !this.interruptRequested &&
+      !this.questionPending
+    );
   }
 
   // Model and thought level are config options of agy's session, set before
@@ -488,6 +517,7 @@ export class AgySession extends EventEmitter {
     this.heldPrompt = 0;
     this.outside = false;
     this.endedUnshown = [];
+    for (const p of this.prompts.splice(0)) this.untaken(p);
     this.cancelHeld();
     this.cancelQuiet();
     for (const shell of this.waiting.keys()) shell.stop();
@@ -565,6 +595,7 @@ export class AgySession extends EventEmitter {
     this.waking = null;
     let notes: Note[] = [];
     let sent = false;
+    const entry: Prompt = {};
     this.busy = true;
     this.turnStartedAt = Date.now();
     this.interruptRequested = false;
@@ -615,37 +646,132 @@ export class AgySession extends EventEmitter {
       this.prompting = true;
       this.streamed = false;
       sent = true;
-      const res = await client.request<PromptResponse>("session/prompt", {
-        sessionId: this.sessionId,
-        prompt: [{ type: "text", text }],
-      });
-      // A held prompt's usage sums its wake-ups too, and it answers late:
-      // when its work ended, or the next prompt went in (then no longer
-      // held). A turn started since that sent no prompt is not its.
-      if (client === this.client) this.countUsage(res.usage);
-      if (this.heldPrompt === generation) {
-        this.heldEnded(res, generation);
-        return;
-      }
-      if (generation !== this.generation) return;
-      this.completeTurn(res);
+      const res = await this.prompt(client, text, entry);
+      if (!this.takenOver(client, entry, res, generation)) this.answered(res, generation);
     } catch (e) {
-      const error = `[agy error] ${e instanceof Error ? e.message : String(e)}`;
-      // The prompt agy held failed: nothing holds it now.
-      if (this.heldPrompt === generation) {
-        this.heldPrompt = 0;
-        if (this.busy && this.wakeOf === generation) this.failTurn(error);
-        else if (!this.busy) this.settleState();
-        return;
-      }
-      if (generation !== this.generation) return;
+      this.leave(entry);
       // A prompt agy streamed nothing of (it failed, or agy exited): the
       // ends it carried go with the next.
-      if (sent && !this.streamed) this.keepNotes([...(waking ?? []), ...notes]);
-      if (this.busy) this.failTurn(error);
+      if (this.heldPrompt !== generation && generation === this.generation && sent) {
+        if (!this.streamed) this.keepNotes([...(waking ?? []), ...notes]);
+      }
+      this.promptFailed(e, generation);
     } finally {
       if (!sent && waking && generation === this.generation) this.keepNotes(waking);
     }
+  }
+
+  private prompt(client: AppServerClient, text: string, entry: Prompt): Promise<PromptResponse> {
+    this.prompts.push(entry);
+    return client.request<PromptResponse>("session/prompt", {
+      sessionId: this.sessionId,
+      prompt: [{ type: "text", text }],
+    });
+  }
+
+  private leave(entry: Prompt): number {
+    const at = this.prompts.indexOf(entry);
+    if (at >= 0) this.prompts.splice(at, 1);
+    return at;
+  }
+
+  // A prompt was answered: whether because a steered message's took its
+  // turn over, which then goes on under that one.
+  private takenOver(
+    client: AppServerClient,
+    entry: Prompt,
+    res: PromptResponse,
+    generation: number,
+  ): boolean {
+    // A held prompt's usage sums its wake-ups too, and it answers late:
+    // when its work ended, or the next prompt went in (then no longer
+    // held). A turn started since that sent no prompt is not its.
+    if (client === this.client) this.countUsage(res.usage);
+    const at = this.leave(entry);
+    const next = at >= 0 ? this.prompts[at] : undefined;
+    if (!next?.steer || !next.taken || generation !== this.generation) return false;
+    // What follows answers the steered message: a reply of its own, under
+    // the ends of tasks it brought agy.
+    this.flushThought();
+    this.textEmitted = false;
+    this.afterText = false;
+    const taken = next.taken;
+    next.taken = undefined;
+    taken(true);
+    this.emit("steered", next.steer);
+    const banner = bannerOf(next.notes ?? []);
+    if (banner) {
+      this.wokeInline = true;
+      this.emit("event", { kind: "notice", level: "wakeup", content: banner });
+    }
+    return true;
+  }
+
+  private answered(res: PromptResponse, generation: number): void {
+    if (this.heldPrompt === generation) {
+      this.heldEnded(res, generation);
+      return;
+    }
+    if (generation !== this.generation) return;
+    this.completeTurn(res);
+  }
+
+  private promptFailed(e: unknown, generation: number): void {
+    const error = `[agy error] ${e instanceof Error ? e.message : String(e)}`;
+    // The prompt agy held failed: nothing holds it now.
+    if (this.heldPrompt === generation) {
+      this.heldPrompt = 0;
+      if (this.busy && this.wakeOf === generation) this.failTurn(error);
+      else if (!this.busy) this.settleState();
+      return;
+    }
+    if (generation !== this.generation) return;
+    // A steered message's prompt may be on its way to agy still: with the
+    // process gone it runs once, from the queue.
+    if (this.prompts.some((p) => p.steer)) this.closeProcess();
+    if (this.busy) this.failTurn(error);
+  }
+
+  // A message for the running turn: agy takes a prompt sent while another
+  // runs into that one's turn, answering the earlier as it does; `steered`
+  // says so. The ends of tasks agy has not been told go in ahead of it, as
+  // with any message. False when no prompt of the panel's runs to take it,
+  // or agy did not: the caller sends it as a turn of its own. A slash
+  // command must lead a turn.
+  steer(message: string, inputId: string): Promise<boolean> {
+    const client = this.client;
+    if (!client || !this.canSteer || message.startsWith("/")) return Promise.resolve(false);
+    const notes = this.notes.splice(0);
+    const told = notes.map((n) => endedText(n.id, n.command, n.end)).join("\n\n");
+    const entry: Prompt = { steer: inputId, notes };
+    const taken = new Promise<boolean>((resolve) => (entry.taken = resolve));
+    void this.steerPrompt(client, told ? `${told}\n\n${message}` : message, entry);
+    return taken;
+  }
+
+  private async steerPrompt(client: AppServerClient, text: string, entry: Prompt): Promise<void> {
+    const generation = this.generation;
+    try {
+      const res = await this.prompt(client, text, entry);
+      if (this.takenOver(client, entry, res, generation)) return;
+      // Answered while the prompt before it still runs: agy took it for no
+      // part of the turn.
+      if (!this.untaken(entry)) this.answered(res, generation);
+    } catch (e) {
+      this.leave(entry);
+      if (!this.untaken(entry)) this.promptFailed(e, generation);
+    }
+  }
+
+  // A steered message agy did not take is the queue's again, the ends it
+  // carried for the next message.
+  private untaken(entry: Prompt): boolean {
+    const taken = entry.taken;
+    if (!taken) return false;
+    entry.taken = undefined;
+    if (entry.notes?.length) this.keepNotes(entry.notes);
+    taken(false);
+    return true;
   }
 
   private async loaded(): Promise<void> {
