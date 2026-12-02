@@ -51,6 +51,11 @@ export interface CursorConfig {
   api_key: string;
 }
 
+// Which executable a backend's sessions run: "local" (the user's own
+// install, the default), "bundled" (the copy this package ships; Claude and
+// Codex have one) or a path.
+export type ExecutablesConfig = Record<string, string>;
+
 export interface AppConfig {
   server: ServerConfig;
   workspace: WorkspaceConfig;
@@ -60,6 +65,7 @@ export interface AppConfig {
   providers: Record<string, ProviderConfig>;
   cursor: CursorConfig | null;
   projects: ProjectsConfig;
+  executables: ExecutablesConfig;
 }
 
 export function loadConfig(baseDir: string): AppConfig {
@@ -154,7 +160,15 @@ export function loadConfig(baseDir: string): AppConfig {
       rawProjects.effort && { effort: rawProjects.effort }),
   };
 
-  return { server, workspace, auth, hosts, providers, accounts, cursor, projects };
+  const executables: ExecutablesConfig = {};
+  const rawExecutables = parsed.executables;
+  if (rawExecutables && typeof rawExecutables === "object") {
+    for (const [backend, value] of Object.entries(rawExecutables as Record<string, unknown>)) {
+      if (typeof value === "string" && value.trim()) executables[backend] = value.trim();
+    }
+  }
+
+  return { server, workspace, auth, hosts, providers, accounts, cursor, projects, executables };
 }
 
 // Which account a session should run on: an explicit per-agent account wins,

@@ -1,9 +1,8 @@
 import { spawn } from "child_process";
 import * as fs from "fs";
-import * as os from "os";
-import * as path from "path";
 import * as readline from "readline";
 import type { RpcMessage, Transport } from "./codex-rpc";
+import { findBinary } from "./executables";
 
 // `agy acp`: the Agent Client Protocol (v1: JSON-RPC 2.0, one message per
 // line over stdio) of Google's Antigravity CLI. The binary is the user's own
@@ -11,21 +10,12 @@ import type { RpcMessage, Transport } from "./codex-rpc";
 // never touches its login. Types below are the fields the session reads,
 // checked against the recordings in tests/snap/agy.
 
-// On PATH, else where agy's installer puts it (a service's PATH often lacks
-// ~/.local/bin).
 export function agyBinary(): string {
-  const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
-  dirs.push(path.join(os.homedir(), ".local", "bin"));
-  for (const dir of dirs) {
-    const bin = path.join(dir, process.platform === "win32" ? "agy.exe" : "agy");
-    try {
-      fs.accessSync(bin, fs.constants.X_OK);
-      return bin;
-    } catch {
-      // not here
-    }
+  try {
+    return findBinary("agy", ["agy"]);
+  } catch {
+    throw new Error("agy (Antigravity CLI) not found on PATH or in ~/.local/bin");
   }
-  throw new Error("agy (Antigravity CLI) not found on PATH or in ~/.local/bin");
 }
 
 export function spawnAgy(opts: {

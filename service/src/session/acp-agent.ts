@@ -1,8 +1,5 @@
 import { createHash } from "crypto";
 import { EventEmitter } from "events";
-import * as fs from "fs";
-import * as os from "os";
-import * as path from "path";
 import {
   ContextUsage,
   RunState,
@@ -50,27 +47,6 @@ export interface AcpAgent {
   tool?(call: ToolCall): { name: string; input: Obj } | undefined;
   // A call the agent reports completed whose result says it failed.
   failed?(call: ToolCall, result: string): boolean;
-}
-
-// On PATH, else where a user's own installs go (a service's PATH often lacks
-// ~/.local/bin); `override` is an environment variable naming the binary.
-export function findBinary(names: string[], override?: string): string {
-  const set = override && process.env[override]?.trim();
-  if (set) return set;
-  const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
-  dirs.push(path.join(os.homedir(), ".local", "bin"));
-  for (const dir of dirs) {
-    for (const name of names) {
-      const bin = path.join(dir, process.platform === "win32" ? `${name}.exe` : name);
-      try {
-        fs.accessSync(bin, fs.constants.X_OK);
-        return bin;
-      } catch {
-        // not here
-      }
-    }
-  }
-  throw new Error(`${names[0]} not found on PATH or in ~/.local/bin`);
 }
 
 export const ACP_TIMINGS = { heldRetryMs: 500, heldTries: 10 };

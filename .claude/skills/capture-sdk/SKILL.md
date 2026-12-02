@@ -69,6 +69,6 @@ A Cursor frame is tagged by where it came from: `delta` (onDelta), `step` (onSte
 
 ## Re-record when
 
-- The SDK/CLI is bumped (`@anthropic-ai/claude-agent-sdk`, `@openai/codex` or `@cursor/sdk` in `service/package.json`), or agy updates itself (`agy --version`, in each agy recording's header), or dsh or CodeBuddy is updated (`dsh --version`, `codebuddy --version`, in theirs).
+- The SDK/CLI is bumped (`@anthropic-ai/claude-agent-sdk`, `@openai/codex` or `@cursor/sdk` in `service/package.json`), the user's own `claude` or `codex` moved well past the version in the recordings' headers (the recorder runs the same binary the server does: `[executables]` is not read by it, the `AGENT_TEAM_…_EXECUTABLE` variables are), or agy updates itself (`agy --version`, in each agy recording's header), or dsh or CodeBuddy is updated (`dsh --version`, `codebuddy --version`, in theirs).
 - A user screenshot shows a scenario no fixture covers.
 - The mapping needs a frame field you cannot point to in an existing recording.

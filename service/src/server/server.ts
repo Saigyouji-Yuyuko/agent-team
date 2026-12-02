@@ -36,6 +36,8 @@ import {
 } from "../config/presets";
 import { CommandInfo, StreamEvent } from "../session/claude";
 import { HostRegistry, LocalHost } from "../session/host";
+import { describeExecutables, setExecutables } from "../session/executables";
+import { shippedCodex } from "../session/codex-rpc";
 import { completeDirs, resolveWorkspacePath } from "../repo/dirs";
 import { GitScanner } from "../repo/scanner";
 import { HistoryService, sidebarHits, type SearchHit } from "../workspace/history-service";
@@ -104,6 +106,7 @@ export class Server {
     this.uploadsDir = path.join(baseDir, "uploads");
     if (!fs.existsSync(this.uploadsDir)) fs.mkdirSync(this.uploadsDir, { recursive: true });
     this.config = loadConfig(baseDir);
+    setExecutables(this.config.executables);
     const settings = loadSettings(baseDir);
     this.defaultAccount = settings.defaultAccount ?? null;
     if (this.defaultAccount && !this.config.accounts[this.defaultAccount]) {
@@ -170,6 +173,8 @@ export class Server {
       this.httpServer.listen(port, host, () => {
         const bound = (this.httpServer.address() as AddressInfo).port;
         console.log(`Agent Team server listening on http://${host}:${bound}`);
+        // Each asks its CLI for a version: not in a test.
+        if (!process.env.VITEST) void this.logExecutables();
         resolve(bound);
       }),
     );
@@ -820,6 +825,13 @@ export class Server {
     this.broadcastUI({ type: "default_account", account });
   }
 
+  private async logExecutables(): Promise<void> {
+    for (const e of await describeExecutables(shippedCodex)) {
+      const where = e.path ?? (["claude", "codex"].includes(e.backend) ? "bundled" : "not found");
+      console.log(`[executables] ${e.backend}: ${where}${e.version ? ` (${e.version})` : ""}`);
+    }
+  }
+
   // Hot-reload config.toml: accounts/providers/presets apply live (the port
   // and auth cookie secret need a restart). watchFile (polling) survives the
   // atomic rename-writes editors do, unlike fs.watch.
@@ -835,6 +847,7 @@ export class Server {
         });
         return;
       }
+      setExecutables(this.config.executables);
       if (this.defaultAccount && !this.config.accounts[this.defaultAccount]) {
         this.defaultAccount = null;
         this.updateSettings({ defaultAccount: null });

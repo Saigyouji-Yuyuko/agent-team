@@ -1,6 +1,7 @@
 import type { SessionConfig, SessionState } from "./claude";
 import type { ToolCall } from "./acp";
-import { AcpAgentSession, findBinary, type AcpAgent } from "./acp-agent";
+import { AcpAgentSession, type AcpAgent } from "./acp-agent";
+import { findBinary } from "./executables";
 import { codebuddyModelId } from "../config/presets";
 
 // CodeBuddy Code (Tencent): the user's own `codebuddy` (alias `cbc`) on
@@ -13,7 +14,7 @@ import { codebuddyModelId } from "../config/presets";
 export const CODEBUDDY: AcpAgent = {
   name: "codebuddy",
   command: () => ({
-    command: findBinary(["codebuddy", "cbc"], "AGENT_TEAM_CODEBUDDY_EXECUTABLE"),
+    command: findBinary("codebuddy", ["codebuddy", "cbc"]),
     args: ["--acp", "--permission-mode", "bypassPermissions"],
   }),
   // "default": the model CodeBuddy itself is set to.

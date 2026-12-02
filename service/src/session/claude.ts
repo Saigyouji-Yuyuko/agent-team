@@ -1,5 +1,6 @@
 import { EventEmitter } from "events";
 import { supportsAdaptiveThinking, type Backend } from "../config/presets";
+import { ownExecutable } from "./executables";
 import type { PanelToolset } from "../project/tools";
 import type {
   Query,
@@ -1905,7 +1906,8 @@ export class ClaudeSession extends EventEmitter {
       // silently downgrading.
     };
 
-    const claudeExecutable = process.env.AGENT_TEAM_CLAUDE_EXECUTABLE?.trim();
+    // The user's own claude where there is one, else the SDK's.
+    const claudeExecutable = ownExecutable("claude");
     if (claudeExecutable) opts.pathToClaudeCodeExecutable = claudeExecutable;
 
     if (this.sessionId) {

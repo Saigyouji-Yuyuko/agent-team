@@ -93,6 +93,8 @@ async function claudeDriver(
   const tasks: Array<{ id: string; type: string; ambient: boolean }> = [];
   const seen: string[] = [];
 
+  const { ownExecutable } = await import("../service/src/session/executables.ts");
+  const executable = ownExecutable("claude");
   const start = () => {
     // A new process runs none of the last one's background tasks; it may
     // only report them stopped (snap fixture claude/resume-orphan-bg).
@@ -131,6 +133,8 @@ async function claudeDriver(
         permissionMode: "bypassPermissions",
         allowDangerouslySkipPermissions: true,
         disallowedTools: ["AskUserQuestion", "CronCreate", "CronDelete", "CronList"],
+        // The claude the sessions run: the user's own where there is one.
+        ...(executable && { pathToClaudeCodeExecutable: executable }),
         ...extra,
       },
     });

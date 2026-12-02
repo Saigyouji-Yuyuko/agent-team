@@ -1,6 +1,7 @@
 import type { SessionConfig, SessionState } from "./claude";
 import type { ToolCall } from "./acp";
-import { AcpAgentSession, findBinary, type AcpAgent } from "./acp-agent";
+import { AcpAgentSession, type AcpAgent } from "./acp-agent";
+import { findBinary } from "./executables";
 import { dshModelId } from "../config/presets";
 
 // dsh's tools that are Claude's by another case, their arguments the same.
@@ -36,7 +37,7 @@ function modelOf(value: string): string {
 export const DSH: AcpAgent = {
   name: "dsh",
   command: () => ({
-    command: findBinary(["dsh"], "AGENT_TEAM_DSH_EXECUTABLE"),
+    command: findBinary("dsh", ["dsh"]),
     args: ["--profile", "acp"],
   }),
   // One dsh does not offer is asked for as it is: dsh says what is wrong

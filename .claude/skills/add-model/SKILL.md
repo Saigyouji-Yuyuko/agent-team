@@ -9,14 +9,15 @@ description: Add or rename a Claude, Codex, Cursor, agy, dsh or CodeBuddy model 
 
 ## Claude
 
-The server runs the SDK's bundled binary, **not** the pixi/system `claude`:
+The server runs the user's own `claude` (on `PATH` or in `~/.local/bin`) through the SDK, and the SDK's bundled binary only when there is none or `[executables] claude = "bundled"` says so (`ownExecutable` in `service/src/session/executables.ts`; the start of the server's log names the binary and its version). Which ids a binary knows:
 
 ```bash
+grep -hoaE "claude-(fable|opus|sonnet|haiku)-[0-9a-z-]+" "$(readlink -f "$(command -v claude)")" | sort -u
 grep -hoaE "claude-(fable|opus|sonnet|haiku)-[0-9a-z-]+" \
-  node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude | sort -u
+  node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude | sort -u      # the bundled one
 ```
 
-If the id is missing: `npm install @anthropic-ai/claude-agent-sdk@latest -w service`. CLI and SDK move in lockstep on the patch number (CLI 2.1.x ↔ SDK 0.3.x), so the system CLI's version hints what to bump _to_ — never what is supported now. The SDK is `external` in `service/esbuild.mjs`, so the new version is picked up at runtime after a restart (deploy skill).
+If the id is missing from the one that runs: update `claude`, or for the bundled one `npm install @anthropic-ai/claude-agent-sdk@latest -w service`. CLI and SDK move in lockstep on the patch number (CLI 2.1.x ↔ SDK 0.3.x), so the system CLI's version hints what to bump _to_ — never what is supported now. The SDK is `external` in `service/esbuild.mjs`, so the new version is picked up at runtime after a restart (deploy skill).
 
 Smoke test through the same path the server uses:
 
@@ -28,14 +29,14 @@ Then the preset: id, label, `backend: "claude"`, `defaultEffort`, whether it `su
 
 ## Codex
 
-The server runs the native binary of the `@openai/codex` version pinned in `service/package.json` (`codexBinary()` in `service/src/session/codex-rpc.ts`), never a `codex` on PATH: the app-server protocol is experimental and changes with the binary. A model the pinned binary does not know needs a bump there:
+The server runs the user's own `codex` (on `PATH` or in `~/.local/bin`), and the native binary of the `@openai/codex` version in `service/package.json` only when there is none or `[executables] codex = "bundled"` says so (`codexBinary()` in `service/src/session/codex-rpc.ts`). The service refuses newer models to an old binary ("not supported when using Codex with a ChatGPT account"), so the bundled one ages; bump it as the fallback:
 
 ```bash
 npm install -w service --save-exact @openai/codex@<version>
 npm run smoke:codex -- <slug>                       # prints the binary and its version, then PONG
 ```
 
-A bump re-records the codex snap fixtures (capture-sdk skill) and checks the protocol types in `codex-rpc.ts` against `codex app-server generate-ts --experimental --out <dir>`.
+The app-server protocol is experimental and changes with the binary. When the user's codex moved far from the version in the recordings' headers, compare the protocol types (`codex app-server generate-ts --experimental --out <dir>` from both binaries, then diff the types `codex-rpc.ts` reads) and re-record the fixtures that matter (capture-sdk skill).
 
 Codex has a machine-readable list Claude lacks: `~/.codex/models_cache.json` (refreshed by the CLI). Each entry has `slug`, `display_name`, `default_reasoning_level`, `supported_reasoning_levels`, `visibility`; only `visibility: "list"` entries belong in the picker, and `client_version` tells you which CLI version the account is served.
 

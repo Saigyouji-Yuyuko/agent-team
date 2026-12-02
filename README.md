@@ -102,16 +102,21 @@ them.
 - [`claude`](https://docs.claude.com/en/docs/claude-code/overview) on `PATH`, if
   you use Claude
 - A [Codex](https://developers.openai.com/codex/cli) login, if you use Codex
-  (`npx codex login` in the repository runs the bundled CLI)
+  (your own `codex login`; with no `codex` installed, `npx codex login` in
+  the repository runs the bundled CLI)
 - For Cursor models, a Cursor API key (`[cursor]` below); the SDK is an npm
   dependency, nothing to install on `PATH`
 - For the `agy/`, `dsh/` and `codebuddy/` models, that CLI on `PATH` or in
   `~/.local/bin` (`agy`; `dsh`; `codebuddy` or `cbc`), signed in as you use
   it yourself: the panel only starts it and never touches its login
 
-Codex runs as the binary of the `@openai/codex` version pinned in
-`service/package.json`, not a `codex` on your `PATH`: bump it there when new
-model ids are rejected.
+Claude and Codex sessions run your own `claude` and `codex` (on `PATH` or in
+`~/.local/bin`), the ones you keep current and signed in. With none
+installed they run the copies the npm packages ship (the Agent SDK's CLI,
+`@openai/codex`'s binary). `[executables]` in `config.toml` picks otherwise,
+per backend: `"bundled"` when a new release of your CLI streams something the
+panel does not read right yet, or a path. The server logs what each backend
+runs, with its version, when it starts.
 
 [pixi](https://pixi.sh) is used for the Node toolchain but is optional; plain
 `npm` works too.
@@ -204,16 +209,21 @@ A provider name must be a prefix of the model ids routed to it, so
 
 ### Environment
 
-| Variable                          | Default   | Meaning                                 |
-| --------------------------------- | --------- | --------------------------------------- |
-| `AGENT_TEAM_PORT`                 | `9800`    | HTTP + WebSocket port                   |
-| `AGENT_TEAM_HOST`                 | `0.0.0.0` | Address the server listens on           |
-| `AGENT_TEAM_BASE_DIR`             | cwd       | Where `.agent-team/` is stored          |
-| `AGENT_TEAM_WEB_DIR`              | bundled   | Where the built UI is served from       |
-| `AGENT_TEAM_DEBUG`                | unset     | `1` logs raw CLI payloads               |
-| `AGENT_TEAM_CLAUDE_EXECUTABLE`    | the SDK's | The `claude` binary Claude sessions run |
-| `AGENT_TEAM_DSH_EXECUTABLE`       | on `PATH` | The `dsh` launcher dsh sessions run     |
-| `AGENT_TEAM_CODEBUDDY_EXECUTABLE` | on `PATH` | The `codebuddy` CodeBuddy sessions run  |
+| Variable                          | Default   | Meaning                                |
+| --------------------------------- | --------- | -------------------------------------- |
+| `AGENT_TEAM_PORT`                 | `9800`    | HTTP + WebSocket port                  |
+| `AGENT_TEAM_HOST`                 | `0.0.0.0` | Address the server listens on          |
+| `AGENT_TEAM_BASE_DIR`             | cwd       | Where `.agent-team/` is stored         |
+| `AGENT_TEAM_WEB_DIR`              | bundled   | Where the built UI is served from      |
+| `AGENT_TEAM_DEBUG`                | unset     | `1` logs raw CLI payloads              |
+| `AGENT_TEAM_CLAUDE_EXECUTABLE`    | `local`   | The `claude` Claude sessions run       |
+| `AGENT_TEAM_CODEX_EXECUTABLE`     | `local`   | The `codex` Codex sessions run         |
+| `AGENT_TEAM_AGY_EXECUTABLE`       | on `PATH` | The `agy` agy sessions run             |
+| `AGENT_TEAM_DSH_EXECUTABLE`       | on `PATH` | The `dsh` launcher dsh sessions run    |
+| `AGENT_TEAM_CODEBUDDY_EXECUTABLE` | on `PATH` | The `codebuddy` CodeBuddy sessions run |
+
+The `…_EXECUTABLE` variables take what `[executables]` takes (`local`,
+`bundled` or a path) and win over it.
 
 State (workspaces, `history.db` and its search index, projects and their
 boards, debug snapshots) lives under `.agent-team/` in the base directory.

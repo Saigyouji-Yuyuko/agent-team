@@ -2,13 +2,15 @@ import { spawn } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
 import * as readline from "readline";
+import { ownExecutable } from "./executables";
 
 // `codex app-server`: JSON-RPC 2.0 without the "jsonrpc" field, one message
-// per line over stdio. The protocol is experimental and moves with the
-// binary, so the binary is the pinned @openai/codex package's own, never
-// a codex on PATH. Types below are the fields the session reads, checked
-// against `codex app-server generate-ts --experimental` and the recordings
-// in tests/snap/codex.
+// per line over stdio. The binary is the user's own codex where there is
+// one, else the @openai/codex package's (executables.ts). The protocol is
+// experimental and moves with the binary: the types below are the fields
+// the session reads, checked against `codex app-server generate-ts
+// --experimental` and the recordings in tests/snap/codex, and a field read
+// from a newer binary is one it still has to send.
 
 export interface RpcError {
   code?: number;
@@ -53,9 +55,14 @@ const PLATFORM_PACKAGES: Record<string, [string, string]> = {
   "win32-arm64": ["@openai/codex-win32-arm64", "aarch64-pc-windows-msvc"],
 };
 
+// The codex the sessions run: the user's own, else the package's.
+export function codexBinary(): string {
+  return ownExecutable("codex") ?? shippedCodex();
+}
+
 // The native binary the @openai/codex package ships for this platform, run
 // directly: its bin/codex.js only re-spawns it, at 50 MB of node a process.
-export function codexBinary(): string {
+export function shippedCodex(): string {
   const target = PLATFORM_PACKAGES[`${process.platform}-${process.arch}`];
   if (!target) throw new Error(`Codex has no binary for ${process.platform}-${process.arch}`);
   const [pkg, triple] = target;

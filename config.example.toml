@@ -31,6 +31,15 @@ archive_after_days = 14
 label = "Local"
 type = "local"
 
+# Which CLI each backend's sessions run (optional). "local", the default, is
+# your own install on PATH or in ~/.local/bin; Claude and Codex fall back to
+# the copy the npm packages ship when you have none. "bundled" asks for that
+# copy (a new release of your CLI the panel does not read right yet); anything
+# else is a path. agy, dsh and codebuddy are only ever your own install.
+# [executables]
+# claude = "bundled"
+# codex = "/opt/codex/bin/codex"
+
 # Additional Claude accounts (optional)
 # Generate a long-lived token on the other account with `claude setup-token`,
 # then pick the account per agent in the Add Agent dialog. The locally
