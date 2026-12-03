@@ -47,6 +47,9 @@ export const DSH: AcpAgent = {
     return offered.find((v) => modelOf(v) === id) ?? id;
   },
   modelId: modelOf,
+  // The model a new session starts at (deepseek-v4-flash) is in the list
+  // only until the session is moved off it.
+  listsStanding: true,
   lost: /session is not resumable/,
   held: /already owned by an active write handle/,
   tool: (call: ToolCall) => {

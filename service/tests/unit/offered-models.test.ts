@@ -412,7 +412,11 @@ describe("the models a backend offers: what the recorded answers do not show", (
     const said = (at: { value: string }, ...more: Array<{ value: string }>) =>
       setOfferedModels(
         "dsh",
-        acpOffer("dsh", [...more, flash, pro], id, { value: at.value, levels }),
+        acpOffer("dsh", [...more, flash, pro], id, {
+          value: at.value,
+          levels,
+          listedAnyway: true,
+        }),
       );
     const told: string[][] = [];
     const off = onModelsChanged(() => told.push(ids("dsh")));
@@ -432,6 +436,18 @@ describe("the models a backend offers: what the recorded answers do not show", (
     said(flash, start);
     expect(ids("dsh")).toContain("dsh/deepseek-v4-flash");
     expect(pastModels()).toEqual({});
+  });
+
+  it("takes a model back from the session standing at it where the agent lists only what it offers", () => {
+    const [carbon, neon] = [{ value: "gemini-4-carbon" }, { value: "gemini-4-neon" }];
+    const said = (at: { value: string }, ...choices: Array<{ value: string }>) =>
+      setOfferedModels("agy", acpOffer("agy", choices, undefined, { value: at.value, levels: [] }));
+    said(neon, carbon, neon);
+    said(carbon, carbon);
+    expect(ids("agy")).toEqual(["agy/gemini-4-carbon"]);
+    // Every agy session starts at Neon: its list is agy's catalog.
+    said(neon, carbon, neon);
+    expect(ids("agy")).toEqual(["agy/gemini-4-carbon", "agy/gemini-4-neon"]);
   });
 
   it("says nothing of an ACP model's levels where the agent's options name no effort", () => {

@@ -393,6 +393,24 @@ describe("the models claude and codex are asked for", () => {
     expect(loadSettings(base).models).toEqual({ claude: [opus6] });
   });
 
+  it("takes an earlier answer asked as the same account and binary, though a later asking got none", async () => {
+    const { base, web } = scratch();
+    const answers: Array<(models: ModelOption[] | null) => void> = [];
+    Server.modelReaders = {
+      claude: () => new Promise((resolve) => answers.push(resolve)),
+      codex: () => Promise.resolve(null),
+    };
+    const every = vi.spyOn(globalThis, "setInterval");
+    const { told } = await start(base, web);
+    const tick = every.mock.calls.find(([, ms]) => ms === 6 * 3600_000)![0] as () => void;
+    tick();
+    expect(answers).toHaveLength(2);
+    answers[1](null);
+    answers[0]([opus6]);
+    await until(() => told().length === 1, "the list");
+    expect(loadSettings(base).models).toEqual({ claude: [opus6] });
+  });
+
   it("takes one CLI's answer though the other cannot be asked", async () => {
     const { base, web } = scratch();
     const said = vi.spyOn(console, "error").mockImplementation(() => {});

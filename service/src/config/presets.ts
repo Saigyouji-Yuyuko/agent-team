@@ -570,15 +570,15 @@ export function codexOffer(
 // each once (dsh may have two providers serve one: the one the option
 // stands at, else the first). The agent lists effort levels only for the
 // model the option stands at (`current`); those heard for the others, at
-// an earlier session, are kept. A model another session's list lacked is
-// not taken back from the session standing at it: dsh lists the model a
-// session runs on whether or not it offers it, and two sessions' turns
-// would move it on and off the picker.
+// an earlier session, are kept. Where the agent lists the model a session
+// stands at whether or not it offers it (`listedAnyway`: dsh), a model
+// another session's list lacked is not taken back from the session
+// standing at it: two sessions' turns would move it on and off the picker.
 export function acpOffer(
   backend: Backend,
   values: Array<{ value: string; name?: string }>,
   idOf: (value: string) => string = (v) => v,
-  current?: { value?: string; levels?: string[] },
+  current?: { value?: string; levels?: string[]; listedAnyway?: boolean },
 ): ModelOption[] {
   const prefix = { agy: AGY_PREFIX, dsh: DSH_PREFIX, codebuddy: CODEBUDDY_PREFIX }[
     backend as "agy" | "dsh" | "codebuddy"
@@ -589,7 +589,7 @@ export function acpOffer(
   for (const v of values) {
     const id = `${prefix}${idOf(v.value)}`;
     const standing = current?.value === v.value;
-    if (standing ? lacked(id) : out.has(id)) continue;
+    if (standing ? current.listedAnyway && lacked(id) : out.has(id)) continue;
     const levels = (standing && current.levels) || before.find((m) => m.id === id)?.effortLevels;
     out.set(id, {
       id,

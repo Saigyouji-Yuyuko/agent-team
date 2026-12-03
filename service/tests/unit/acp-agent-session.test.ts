@@ -908,6 +908,62 @@ describe("the models an ACP agent offers", () => {
     expect(listed("dsh")).toEqual(["dsh/deepseek-flash"]);
   });
 
+  it("says nothing of a start cut off before the session stood at its model", async () => {
+    asDsh();
+    fake.handlers["session/set_config_option"] = () => new Promise(() => {});
+    let told = 0;
+    const off = onModelsChanged(() => told++);
+    const { s } = dsh("dsh/deepseek-flash");
+    void s.send("hi");
+    await flush();
+    s.abort();
+    await settle();
+    off();
+    expect(told).toBe(0);
+    expect(listed("dsh")).not.toContain("dsh/deepseek-v4-flash");
+  });
+
+  it("keeps what dsh offered when a list names only the model the session stands at", async () => {
+    asDsh();
+    void dsh("dsh/deepseek-v4-flash", undefined).s.send("hi");
+    await flush();
+    void dsh("dsh/deepseek-flash").s.send("hi");
+    await flush();
+    fake.update({
+      sessionUpdate: "config_option_update",
+      configOptions: [
+        {
+          id: "model",
+          category: "model",
+          currentValue: value("deepseek-v4-flash"),
+          options: [{ value: value("deepseek-v4-flash"), name: "deepseek-v4-flash" }],
+        },
+      ],
+    });
+    await flush();
+    expect(listed("dsh")).toEqual(["dsh/deepseek-flash", "dsh/deepseek-v4-pro"]);
+    expect(findModelOption("dsh/deepseek-v4-flash")?.label).toBe("deepseek-v4-flash");
+  });
+
+  it("takes a model back from a CodeBuddy session standing at it: CodeBuddy lists what it offers", async () => {
+    const at = (current: string, ...models: string[]) =>
+      answering([
+        { id: "model", currentValue: current, options: models.map((m) => ({ value: m })) },
+      ]);
+    const turn = async (model: string) => {
+      void codebuddy(model).s.send("hi");
+      await flush();
+    };
+    at("glm-5", "auto", "glm-5");
+    await turn("codebuddy/glm-5");
+    at("auto", "auto");
+    await turn("codebuddy/auto");
+    expect(listed("codebuddy")).toEqual(["codebuddy/auto", "codebuddy/default"]);
+    at("glm-5", "auto", "glm-5");
+    await turn("codebuddy/glm-5");
+    expect(listed("codebuddy")).toEqual(["codebuddy/auto", "codebuddy/glm-5", "codebuddy/default"]);
+  });
+
   it("keeps the list a backend offered when a later session's options name no models", async () => {
     setOfferedModels("dsh", [{ id: "dsh/deepseek-v5", label: "DeepSeek-V5", backend: "dsh" }]);
     answering([{ id: "reasoning_effort", category: "thought_level", currentValue: "high" }]);

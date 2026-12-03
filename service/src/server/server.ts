@@ -97,7 +97,6 @@ export class Server {
   private modelsOff: () => void = () => {};
   // What claude and codex were last asked for their models as.
   private modelsAskedAs = "";
-  private modelsAsking = 0;
   // The two CLIs' own lists, each read in a short-lived process. A test
   // puts readers of its own here; without them it asks nothing.
   static modelReaders: { claude: typeof readClaudeModels; codex: typeof readCodexModels } | null =
@@ -283,12 +282,11 @@ export class Server {
     const as = JSON.stringify([this.config.executables, account]);
     if (!again && as === this.modelsAskedAs) return;
     this.modelsAskedAs = as;
-    // An answer that comes after a later asking was asked as something else.
-    const asking = ++this.modelsAsking;
+    // An answer asked as something else than the last asking is not taken.
     const take = (backend: "claude" | "codex", answer: Promise<ModelOption[] | null>) =>
       void answer
         .then((models) => {
-          if (asking === this.modelsAsking && models?.length) setOfferedModels(backend, models);
+          if (as === this.modelsAskedAs && models?.length) setOfferedModels(backend, models);
         })
         .catch((e: unknown) => {
           console.error(

@@ -39,6 +39,9 @@ export interface AcpAgent {
   modelValue(model: string, offered: string[]): string | undefined;
   // The model id in a value of the model option, where it is not the value.
   modelId?: (value: string) => string;
+  // The model option lists the model a session stands at whether or not
+  // the agent offers it.
+  listsStanding?: boolean;
   // A resume's error saying the agent no longer has the conversation.
   lost?: RegExp;
   // A resume's error saying another process still holds the conversation.
@@ -357,13 +360,13 @@ export class AcpAgentSession extends EventEmitter {
     if (!model || !choices.length) return;
     const effort = this.option("thought_level", "thought_level", "reasoning_effort");
     const backend = this.agent.name as Backend;
-    setOfferedModels(
-      backend,
-      acpOffer(backend, choices, this.agent.modelId, {
-        value: model.currentValue,
-        levels: effort && optionValues(effort),
-      }),
-    );
+    const offer = acpOffer(backend, choices, this.agent.modelId, {
+      value: model.currentValue,
+      levels: effort && optionValues(effort),
+      listedAnyway: this.agent.listsStanding,
+    });
+    // An empty list would forget the backend.
+    if (offer.length) setOfferedModels(backend, offer);
   }
 
   private option(category: string, ...ids: string[]): ConfigOption | undefined {
@@ -401,8 +404,10 @@ export class AcpAgentSession extends EventEmitter {
         await set(effort, level);
       }
     } finally {
-      // Also where the agent refused the model: the picker then shows what it takes.
-      this.offerModels();
+      // Also where the agent refused the model: the picker then shows what
+      // it takes. Not of a start that was cut off: the session stands
+      // where the agent put it.
+      if (client === this.client) this.offerModels();
     }
   }
 
