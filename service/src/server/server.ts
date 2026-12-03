@@ -40,6 +40,7 @@ import {
   restoreModels,
   setOfferedModels,
   type Backend,
+  type ModelOption,
 } from "../config/presets";
 import { CommandInfo, StreamEvent, readClaudeModels } from "../session/claude";
 import { readCodexModels } from "../session/codex";
@@ -96,6 +97,7 @@ export class Server {
   private modelsOff: () => void = () => {};
   // What claude and codex were last asked for their models as.
   private modelsAskedAs = "";
+  private modelsAsking = 0;
   // The two CLIs' own lists, each read in a short-lived process. A test
   // puts readers of its own here; without them it asks nothing.
   static modelReaders: { claude: typeof readClaudeModels; codex: typeof readCodexModels } | null =
@@ -281,12 +283,20 @@ export class Server {
     const as = JSON.stringify([this.config.executables, account]);
     if (!again && as === this.modelsAskedAs) return;
     this.modelsAskedAs = as;
-    void Promise.all([read.claude({ ...process.env, ...account }), read.codex()]).then(
-      ([claude, codex]) => {
-        if (claude?.length) setOfferedModels("claude", claude);
-        if (codex?.length) setOfferedModels("codex", codex);
-      },
-    );
+    // An answer that comes after a later asking was asked as something else.
+    const asking = ++this.modelsAsking;
+    const take = (backend: "claude" | "codex", answer: Promise<ModelOption[] | null>) =>
+      void answer
+        .then((models) => {
+          if (asking === this.modelsAsking && models?.length) setOfferedModels(backend, models);
+        })
+        .catch((e: unknown) => {
+          console.error(
+            `[models] ${backend} not asked: ${e instanceof Error ? e.message : String(e)}`,
+          );
+        });
+    take("claude", read.claude({ ...process.env, ...account }));
+    take("codex", read.codex());
   }
 
   // settings.json holds several independent values; patch rather than
@@ -1428,6 +1438,7 @@ systemctl --user restart agent-team-server
     this.defaultAccount = next;
     this.updateSettings({ defaultAccount: next });
     this.reapplyAccountEnv();
+    this.askModels();
     this.broadcastUI({ type: "default_account", account: next });
     ws.postSystemMessage(
       `🔁 ${info.rateLimitType.replace(/_/g, "-")} limit on \`${current ?? "local"}\` — switched the default account to \`${next ?? "local"}\` and retrying.`,

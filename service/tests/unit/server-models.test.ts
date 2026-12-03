@@ -50,8 +50,8 @@ afterEach(() => {
   for (const b of bases.splice(0)) fs.rmSync(b, { recursive: true, force: true });
 });
 
-const until = async (cond: () => boolean, what: string) => {
-  for (let i = 0; i < 300 && !cond(); i++) await new Promise((r) => setTimeout(r, 10));
+const until = async (cond: () => boolean, what: string, tries = 300) => {
+  for (let i = 0; i < tries && !cond(); i++) await new Promise((r) => setTimeout(r, 10));
   if (!cond()) throw new Error(`timed out waiting for ${what}`);
 };
 
@@ -242,14 +242,16 @@ describe("the models the backends offer", () => {
   it("goes on when the list cannot be saved: the clients are told all the same", async () => {
     const { base, web } = scratch(true);
     const { told } = await start(base, web);
-    const cache = path.join(base, ".agent-team", "cache");
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
-    fs.chmodSync(cache, 0o500);
+    // Nothing is renamed onto a directory, whoever runs the test.
+    const settings = path.join(base, ".agent-team", "cache", "settings.json");
+    fs.rmSync(settings, { force: true });
+    fs.mkdirSync(settings);
     try {
       // From inside a session's start: nothing is thrown at it.
       setOfferedModels("codex", [sol]);
     } finally {
-      fs.chmodSync(cache, 0o700);
+      fs.rmdirSync(settings);
     }
     await until(() => told().length === 1, "models");
     expect(of(told()[0], "codex")).toEqual(["gpt-6.2-sol"]);
@@ -372,18 +374,72 @@ describe("the models claude and codex are asked for", () => {
     expect(cleared.mock.calls.map(([timer]) => timer)).toContain(every.mock.results[at].value);
   });
 
+  it("takes the last asking's answer only: an earlier one that comes late is another account's", async () => {
+    const { base, web } = scratch();
+    fs.writeFileSync(path.join(base, "config.toml"), '[accounts.work]\noauth_token = "tok-work"\n');
+    const answers: Array<(models: ModelOption[]) => void> = [];
+    Server.modelReaders = {
+      claude: () => new Promise((resolve) => answers.push(resolve)),
+      codex: () => Promise.resolve(null),
+    };
+    const { send, told } = await start(base, web);
+    send({ type: "set_default_account", account: "work" });
+    await until(() => answers.length === 2, "the second asking");
+    answers[1]([opus6]);
+    await until(() => told().length === 1, "the list");
+    answers[0]([{ ...opus6, id: "claude-opus-7" }]);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(told()).toHaveLength(1);
+    expect(loadSettings(base).models).toEqual({ claude: [opus6] });
+  });
+
+  it("takes one CLI's answer though the other cannot be asked", async () => {
+    const { base, web } = scratch();
+    const said = vi.spyOn(console, "error").mockImplementation(() => {});
+    Server.modelReaders = {
+      claude: () => Promise.reject(new Error("no claude here")),
+      codex: () => Promise.resolve([sol]),
+    };
+    const { models } = await start(base, web);
+    expect(of(models, "codex")).toEqual(["gpt-6.2-sol"]);
+    expect(of(models, "claude")).toEqual(of(MODEL_OPTIONS, "claude"));
+    expect(said.mock.calls.map(([line]) => line as string)).toEqual([
+      "[models] claude not asked: no claude here",
+    ]);
+  });
+
+  it("asks anew as the account a weekly limit moved the default to", async () => {
+    const { base, web } = scratch(true);
+    fs.writeFileSync(path.join(base, "config.toml"), '[accounts.work]\noauth_token = "tok-work"\n');
+    const { asked } = readers();
+    const { server, add, frames } = await start(base, web);
+    const agent = await add("A", "claude-opus-5-5");
+    expect(asked.claude).toHaveLength(1);
+    const entry = (server as unknown as { workspaces: Map<string, Workspace> }).workspaces
+      .get("ws-h")!
+      .agents.get(agent.id)!;
+    entry.session.emit("rateLimit", { rateLimitType: "seven_day" });
+    await until(() => frames.some((f) => f.type === "default_account"), "the switch");
+    // The retry a second later is no part of this.
+    entry.retryPending = false;
+    expect(asked.claude).toHaveLength(2);
+    expect(asked.claude[1].CLAUDE_CODE_OAUTH_TOKEN).toBe("tok-work");
+  });
+
   it("asks anew when the config names another binary or another default account, not for any other change", async () => {
     const { base, web } = scratch();
     const { asked } = readers();
-    const { server, send } = await start(base, web);
+    const { server, send, frames } = await start(base, web);
     expect(asked.codex).toBe(1);
     expect(asked.claude[0].CLAUDE_CODE_OAUTH_TOKEN).toBeUndefined();
     const config = path.join(base, "config.toml");
-    // fs.watchFile polls every two seconds.
+    const reloads = () => frames.filter((f) => f.type === "config_update").length;
+    // fs.watchFile polls every two seconds; the server tells of each reload.
     const reload = async (text: string, n: number) => {
+      const before = reloads();
       fs.writeFileSync(config, text);
       fs.utimesSync(config, new Date(), new Date(Date.now() + n * 5000));
-      await new Promise((r) => setTimeout(r, 2600));
+      await until(() => reloads() > before, "the config's reload", 1000);
     };
     const accounts = '[accounts.work]\noauth_token = "tok-work"\n';
     await reload(accounts, 1);

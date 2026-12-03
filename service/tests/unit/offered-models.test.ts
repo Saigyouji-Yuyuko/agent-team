@@ -218,6 +218,9 @@ describe("the models a backend offers", () => {
       acpOffer("codebuddy", [{ value: "glm-5" }], undefined, { value: "glm-5", levels: [] }),
     );
     expect(findModelOption("codebuddy/glm-5")?.effortLevels).toEqual([]);
+    // Options that name no effort say nothing of the levels heard before.
+    const [carbon] = acpOffer("agy", choices, undefined, { value: "gemini-4-carbon" });
+    expect(carbon.effortLevels).toEqual(["low", "xhigh"]);
   });
 
   it("tells its listeners when a backend's list changed, and only then", () => {
@@ -398,6 +401,39 @@ describe("the models a backend offers: what the recorded answers do not show", (
     }
   });
 
+  it("does not take back from the session standing at it a model another session's list lacked", () => {
+    const id = (v: string) => (JSON.parse(v) as string[])[1];
+    const choice = (m: string) => ({ value: JSON.stringify(["deepseek-official", m]), name: m });
+    // As dsh 0.2.2 lists them: the model a session starts at only while it stands there.
+    const [start, flash, pro] = ["deepseek-v4-flash", "deepseek-flash", "deepseek-v4-pro"].map(
+      choice,
+    );
+    const levels = ["off", "low", "high", "max"];
+    const said = (at: { value: string }, ...more: Array<{ value: string }>) =>
+      setOfferedModels(
+        "dsh",
+        acpOffer("dsh", [...more, flash, pro], id, { value: at.value, levels }),
+      );
+    const told: string[][] = [];
+    const off = onModelsChanged(() => told.push(ids("dsh")));
+    said(start, start);
+    said(flash);
+    // Each session's turn says its own list again.
+    said(start, start);
+    said(flash);
+    said(start, start);
+    off();
+    expect(told).toEqual([
+      ["dsh/deepseek-v4-flash", "dsh/deepseek-flash", "dsh/deepseek-v4-pro"],
+      ["dsh/deepseek-flash", "dsh/deepseek-v4-pro"],
+    ]);
+    expect(effortLevelsForModel("dsh/deepseek-v4-flash")).toEqual(levels);
+    // A session that stands elsewhere lists it: dsh offers it again.
+    said(flash, start);
+    expect(ids("dsh")).toContain("dsh/deepseek-v4-flash");
+    expect(pastModels()).toEqual({});
+  });
+
   it("says nothing of an ACP model's levels where the agent's options name no effort", () => {
     const [carbon] = acpOffer("agy", [{ value: "gemini-4-carbon" }]);
     expect(carbon).not.toHaveProperty("effortLevels");
@@ -442,6 +478,58 @@ describe("a model its backend no longer offers", () => {
     setOfferedModels("codex", []);
     expect(pastModels()).toEqual({});
     expect(backendForModel("codex-next")).toBe("claude");
+  });
+
+  it("stays as its backend said of it last, whatever the hand-kept entry says", () => {
+    const claude = claudeOffer(said.claude.supportedModels);
+    setOfferedModels("claude", claude);
+    // Opus 4.6 has no Fast mode, says the CLI; the retired entry does not say.
+    const opus = findModelOption("claude-opus-4-6");
+    expect(supportsFastMode("claude-opus-4-6")).toBe(false);
+    setOfferedModels(
+      "claude",
+      claude.filter((m) => m.id !== "claude-opus-4-6"),
+    );
+    expect(findModelOption("claude-opus-4-6")).toEqual(opus);
+    expect(supportsFastMode("claude-opus-4-6")).toBe(false);
+  });
+
+  it("keeps the 1M id of it as the backend said of the model", () => {
+    const opus: ModelOption = {
+      id: "claude-opus-5",
+      label: "Opus 5",
+      backend: "claude",
+      effortLevels: ["low", "high"],
+      fast: false,
+    };
+    setOfferedModels("claude", [opus, { ...opus, id: "claude-opus-6" }]);
+    const wide = findModelOption("claude-opus-5[1m]");
+    expect(wide).toMatchObject({ id: "claude-opus-5[1m]", effortLevels: ["low", "high"] });
+    setOfferedModels("claude", [{ ...opus, id: "claude-opus-6" }]);
+    expect(ids("claude")).not.toContain("claude-opus-5[1m]");
+    expect(findModelOption("claude-opus-5[1m]")).toEqual(wide);
+    expect(supportsFastMode("claude-opus-5[1m]")).toBe(false);
+    expect(knownModel("claude-opus-5[1m]")).toBe(true);
+  });
+
+  it("is forgotten with its backend though the backend offers nothing now", () => {
+    restoreModels(null, { codex: [list[0]] });
+    const told: Backend[] = [];
+    const off = onModelsChanged((b) => told.push(b));
+    setOfferedModels("codex", []);
+    off();
+    expect(pastModels()).toEqual({});
+    expect(told).toEqual(["codex"]);
+  });
+
+  it("is known by a retired 1M id whether or not the backend lists the model", () => {
+    for (const id of ["claude-fable-5-1[1m]", "claude-opus-5-5[1m]"]) {
+      expect(knownModel(id)).toBe(true);
+    }
+    setOfferedModels("claude", claudeOffer(said.claude.supportedModels));
+    for (const id of ["claude-fable-5-1[1m]", "claude-opus-5-5[1m]"]) {
+      expect(knownModel(id)).toBe(true);
+    }
   });
 
   it("is known by its own id only, as every model is", () => {

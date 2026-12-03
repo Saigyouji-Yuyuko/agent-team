@@ -498,11 +498,17 @@ export class ProjectManager {
     return [first, ...panelModels().filter((m) => m !== first)];
   }
 
+  // The models each lead's tools name, as they were last made.
+  private named = new WeakMap<Workspace, string>();
+
   // A backend lists other models now: a lead's tools name the ones it may
-  // start workers on. A running session takes them with its next process.
+  // start workers on. A running session takes them with its next process,
+  // so one whose tools name the same models is left alone: a level more or
+  // less is no reason to replace it.
   modelsChanged(): void {
+    const models = this.workerModels().join("\n");
     for (const w of this.host.workspaces()) {
-      if (w.projectLink?.role !== "lead") continue;
+      if (w.projectLink?.role !== "lead" || this.named.get(w) === models) continue;
       const tools = this.toolsFor(w);
       for (const a of w.agents.values()) a.session.setPanelTools?.(tools);
     }
@@ -513,16 +519,19 @@ export class ProjectManager {
     const link = workspace.projectLink;
     const project = link && this.store.get(link.projectId);
     if (!link || !project) return null;
-    return link.role === "lead"
-      ? leadToolset(this.api, project, this.store.notesDir(project.id), this.workerModels())
-      : workerToolset(
-          this.api,
-          workspace.id,
-          project,
-          this.store.notesDir(project.id),
-          link.isolated === true,
-          link.unreported === true,
-        );
+    if (link.role !== "lead") {
+      return workerToolset(
+        this.api,
+        workspace.id,
+        project,
+        this.store.notesDir(project.id),
+        link.isolated === true,
+        link.unreported === true,
+      );
+    }
+    const models = this.workerModels();
+    this.named.set(workspace, models.join("\n"));
+    return leadToolset(this.api, project, this.store.notesDir(project.id), models);
   }
 
   // The user switches whether a worker session reports to the lead. One

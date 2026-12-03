@@ -7,7 +7,7 @@ import { ProjectStore } from "../../src/project/store";
 import { leadToolset, workerToolset, type PanelApi } from "../../src/project/tools";
 import { SETTLE_MS, START_SPACING_MS, awaitsUser } from "../../src/project/manager";
 import { MCP_TEXT_LIMIT } from "../../src/session/claude";
-import { setOfferedModels } from "../../src/config/presets";
+import { setOfferedModels, type ModelOption } from "../../src/config/presets";
 import { Workspace } from "../../src/workspace/workspace";
 import { historyOf, saveIndex, saveWorkspace, loadAll } from "../../src/workspace/state";
 import { summarizeMessages } from "../../src/workspace/summary";
@@ -516,6 +516,28 @@ describe("ProjectManager", () => {
       await expect(
         call(lead, "start_session", { title: "w", cwd: "wt", task: "t", model: "gpt-5.5" }),
       ).rejects.toThrow("Unknown model gpt-5.5; one of: claude-opus-5-5");
+    } finally {
+      setOfferedModels("codex", []);
+    }
+  });
+
+  it("leaves a lead's session alone when a list changes nothing its tools name", () => {
+    const { manager, root, workspaces, session } = setup();
+    const lead = workspaces.get(manager.create("clice", root).leadWorkspaceId!)!;
+    const tools = () => session(lead).panelTools;
+    const sol: ModelOption = { id: "gpt-6.2-sol", label: "GPT-6.2-Sol", backend: "codex" };
+    try {
+      setOfferedModels("codex", [sol]);
+      manager.modelsChanged();
+      const named = tools();
+      // A level more, of a model it already names: a process started with
+      // these tools is not replaced for it.
+      setOfferedModels("codex", [{ ...sol, effortLevels: ["low", "ultra"] }]);
+      manager.modelsChanged();
+      expect(tools()).toBe(named);
+      setOfferedModels("codex", [sol, { ...sol, id: "gpt-6.3-sol" }]);
+      manager.modelsChanged();
+      expect(tools()).not.toBe(named);
     } finally {
       setOfferedModels("codex", []);
     }

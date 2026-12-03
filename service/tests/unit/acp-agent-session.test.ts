@@ -832,6 +832,30 @@ describe("the models an ACP agent offers", () => {
       label: "deepseek-v4-flash",
       effortLevels: ["off", "low", "high", "max"],
     });
+    // Its own session's next turn lists it again: that says where the session
+    // stands, not what dsh offers.
+    let told = 0;
+    const off = onModelsChanged(() => told++);
+    void dsh("dsh/deepseek-v4-flash", undefined).s.send("hi");
+    await flush();
+    off();
+    expect(listed("dsh")).toEqual(["dsh/deepseek-flash", "dsh/deepseek-v4-pro"]);
+    expect(told).toBe(0);
+  });
+
+  it("says what dsh offers though it refuses the session's model", async () => {
+    asDsh();
+    fake.handlers["session/set_config_option"] = () => {
+      throw new Error("Invalid params: unknown model");
+    };
+    const { s, events } = dsh("dsh/deepseek-v9");
+    await s.send("hi");
+    expect(kinds(events)).toEqual(["error"]);
+    expect(listed("dsh")).toEqual([
+      "dsh/deepseek-v4-flash",
+      "dsh/deepseek-flash",
+      "dsh/deepseek-v4-pro",
+    ]);
   });
 
   it("takes what the agent says it offers in the middle of a turn", async () => {
@@ -859,6 +883,30 @@ describe("the models an ACP agent offers", () => {
     fake.handlers["session/new"] = () => ({ sessionId: "s1", configOptions });
     fake.handlers["session/set_config_option"] = () => ({ configOptions });
   };
+
+  it("knows where a session stands by its model option alone, where the agent names no effort", async () => {
+    const at = (current: string, ...more: string[]) =>
+      answering([
+        {
+          id: "model",
+          category: "model",
+          currentValue: value(current),
+          options: [...more, "deepseek-flash"].map((m) => ({ value: value(m) })),
+        },
+      ]);
+    const turn = async (model: string) => {
+      void dsh(model, undefined).s.send("hi");
+      await flush();
+    };
+    at("deepseek-v4-flash", "deepseek-v4-flash");
+    await turn("dsh/deepseek-v4-flash");
+    expect(listed("dsh")).toEqual(["dsh/deepseek-v4-flash", "dsh/deepseek-flash"]);
+    at("deepseek-flash");
+    await turn("dsh/deepseek-flash");
+    at("deepseek-v4-flash", "deepseek-v4-flash");
+    await turn("dsh/deepseek-v4-flash");
+    expect(listed("dsh")).toEqual(["dsh/deepseek-flash"]);
+  });
 
   it("keeps the list a backend offered when a later session's options name no models", async () => {
     setOfferedModels("dsh", [{ id: "dsh/deepseek-v5", label: "DeepSeek-V5", backend: "dsh" }]);

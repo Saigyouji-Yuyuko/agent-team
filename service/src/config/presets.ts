@@ -368,14 +368,15 @@ const offered = new Map<Backend, ModelOption[]>();
 // known, so an agent on one keeps its levels and its Fast tier.
 const past = new Map<Backend, ModelOption[]>();
 const listeners = new Set<(backend: Backend) => void>();
-let merged: ModelOption[] | null = null;
+let merged: { listed: ModelOption[]; gone: ModelOption[] } | null = null;
 
 const backends = (): Backend[] => [...new Set(MODEL_OPTIONS.map((m) => m.backend))];
 
 // An empty list forgets the backend, what it offered before too.
 export function setOfferedModels(backend: Backend, models: ModelOption[]): void {
   const before = offered.get(backend) ?? [];
-  if (JSON.stringify(models) === JSON.stringify(before)) return;
+  const same = JSON.stringify(models) === JSON.stringify(before);
+  if (same && (models.length || !past.has(backend))) return;
   if (models.length) {
     const now = new Set(models.map((m) => m.id));
     const gone = [...before, ...(past.get(backend) ?? [])].filter((m) => !now.has(m.id));
@@ -453,11 +454,10 @@ function withHand(o: ModelOption, known: ModelOption | undefined): ModelOption {
   };
 }
 
-// A backend's models: what it offers, each followed by the panel's own
-// variant of it (the 1M-window id, as the backend says of the model); then
-// what the backend would never list (a configured provider's models on the
-// Claude CLI, the model a CLI is itself set to).
-function backendModels(backend: Backend, own: ModelOption[]): ModelOption[] {
+// What a backend said of its models, now or once: each followed by the
+// panel's own variant of it (the 1M-window id, as the backend says of the
+// model).
+function asSaid(backend: Backend, own: ModelOption[]): ModelOption[] {
   const hand = MODEL_OPTIONS.filter((m) => m.backend === backend);
   const out: ModelOption[] = [];
   for (const o of own) {
@@ -472,25 +472,36 @@ function backendModels(backend: Backend, own: ModelOption[]): ModelOption[] {
       out.push(variant.label === model.label ? { ...variant, label: `${h.label} (1M)` } : variant);
     }
   }
-  const foreign = (m: ModelOption) =>
-    backend === "claude" ? !m.id.startsWith("claude-") : m.id.endsWith("/default");
-  for (const h of hand) if (foreign(h) && !out.some((m) => m.id === h.id)) out.push(h);
   return out;
+}
+
+// Where a model is looked up, first to last: the picker's list (a backend's
+// own, then what it would never list: a configured provider's models on
+// the Claude CLI, the model a CLI is itself set to), what a backend
+// offered once, the hand-kept entries.
+function lookup(): ModelOption[][] {
+  merged ??= {
+    listed: backends().flatMap((backend) => {
+      const hand = MODEL_OPTIONS.filter((m) => m.backend === backend);
+      const own = offered.get(backend);
+      if (!own) return hand;
+      const out = asSaid(backend, own);
+      const foreign = (m: ModelOption) =>
+        backend === "claude" ? !m.id.startsWith("claude-") : m.id.endsWith("/default");
+      return [...out, ...hand.filter((h) => foreign(h) && !out.some((m) => m.id === h.id))];
+    }),
+    gone: [...past].flatMap(([backend, list]) => asSaid(backend, list)),
+  };
+  return [merged.listed, merged.gone, MODEL_OPTIONS, LEGACY_MODELS];
 }
 
 // The picker's list.
 export function modelOptions(): ModelOption[] {
-  if (merged) return merged;
-  merged = backends().flatMap((backend) => {
-    const own = offered.get(backend);
-    return own ? backendModels(backend, own) : MODEL_OPTIONS.filter((m) => m.backend === backend);
-  });
-  return merged;
+  return lookup()[0];
 }
 
 export function findModelOption(modelId: string): ModelOption | undefined {
-  const gone = [...past.values()].flat();
-  for (const list of [modelOptions(), MODEL_OPTIONS, LEGACY_MODELS, gone]) {
+  for (const list of lookup()) {
     const hit = list.find((m) => m.id === modelId) ?? list.find((m) => m.id === base(modelId));
     if (hit) return hit;
   }
@@ -499,7 +510,7 @@ export function findModelOption(modelId: string): ModelOption | undefined {
 
 // A model the panel knows by this very id, in the picker or out of it.
 export function knownModel(modelId: string): boolean {
-  return findModelOption(modelId)?.id === modelId;
+  return lookup().some((list) => list.some((m) => m.id === modelId));
 }
 
 // Claude's own list (the SDK's supportedModels): its aliases ("default",
@@ -559,23 +570,27 @@ export function codexOffer(
 // each once (dsh may have two providers serve one: the one the option
 // stands at, else the first). The agent lists effort levels only for the
 // model the option stands at (`current`); those heard for the others, at
-// an earlier session, are kept.
+// an earlier session, are kept. A model another session's list lacked is
+// not taken back from the session standing at it: dsh lists the model a
+// session runs on whether or not it offers it, and two sessions' turns
+// would move it on and off the picker.
 export function acpOffer(
   backend: Backend,
   values: Array<{ value: string; name?: string }>,
   idOf: (value: string) => string = (v) => v,
-  current?: { value?: string; levels: string[] },
+  current?: { value?: string; levels?: string[] },
 ): ModelOption[] {
   const prefix = { agy: AGY_PREFIX, dsh: DSH_PREFIX, codebuddy: CODEBUDDY_PREFIX }[
     backend as "agy" | "dsh" | "codebuddy"
   ];
   const before = offered.get(backend) ?? [];
+  const lacked = (id: string) => past.get(backend)?.some((m) => m.id === id);
   const out = new Map<string, ModelOption>();
   for (const v of values) {
     const id = `${prefix}${idOf(v.value)}`;
-    if (out.has(id) && current?.value !== v.value) continue;
-    const levels =
-      current?.value === v.value ? current.levels : before.find((m) => m.id === id)?.effortLevels;
+    const standing = current?.value === v.value;
+    if (standing ? lacked(id) : out.has(id)) continue;
+    const levels = (standing && current.levels) || before.find((m) => m.id === id)?.effortLevels;
     out.set(id, {
       id,
       label: v.name?.trim() || idOf(v.value),

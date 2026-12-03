@@ -359,12 +359,10 @@ export class AcpAgentSession extends EventEmitter {
     const backend = this.agent.name as Backend;
     setOfferedModels(
       backend,
-      acpOffer(
-        backend,
-        choices,
-        this.agent.modelId,
-        effort && { value: model.currentValue, levels: optionValues(effort) },
-      ),
+      acpOffer(backend, choices, this.agent.modelId, {
+        value: model.currentValue,
+        levels: effort && optionValues(effort),
+      }),
     );
   }
 
@@ -385,18 +383,27 @@ export class AcpAgentSession extends EventEmitter {
       });
       this.noteConfig(res?.configOptions);
     };
-    const model = this.option("model", "model");
-    const wanted =
-      model && this.config.model
-        ? this.agent.modelValue(this.config.model, optionValues(model))
-        : undefined;
-    if (model && wanted && wanted !== model.currentValue) await set(model, wanted);
-    const effort = this.option("thought_level", "thought_level", "reasoning_effort");
-    const level = this.effectiveEffort;
-    if (effort && level && level !== effort.currentValue && optionValues(effort).includes(level)) {
-      await set(effort, level);
+    try {
+      const model = this.option("model", "model");
+      const wanted =
+        model && this.config.model
+          ? this.agent.modelValue(this.config.model, optionValues(model))
+          : undefined;
+      if (model && wanted && wanted !== model.currentValue) await set(model, wanted);
+      const effort = this.option("thought_level", "thought_level", "reasoning_effort");
+      const level = this.effectiveEffort;
+      if (
+        effort &&
+        level &&
+        level !== effort.currentValue &&
+        optionValues(effort).includes(level)
+      ) {
+        await set(effort, level);
+      }
+    } finally {
+      // Also where the agent refused the model: the picker then shows what it takes.
+      this.offerModels();
     }
-    this.offerModels();
   }
 
   // --- turns -----------------------------------------------------------------
