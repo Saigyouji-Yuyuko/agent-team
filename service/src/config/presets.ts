@@ -367,6 +367,9 @@ const offered = new Map<Backend, ModelOption[]>();
 // What a backend offered once and no longer does: off the picker, still
 // known, so an agent on one keeps its levels and its Fast tier.
 const past = new Map<Backend, ModelOption[]>();
+// Backends there is nothing to run on here (Cursor without an API key): off
+// the picker, their models known all the same to an agent already on one.
+const absent = new Set<Backend>();
 const listeners = new Set<(backend: Backend) => void>();
 let merged: { listed: ModelOption[]; gone: ModelOption[] } | null = null;
 
@@ -387,6 +390,14 @@ export function setOfferedModels(backend: Backend, models: ModelOption[]): void 
     offered.delete(backend);
     past.delete(backend);
   }
+  merged = null;
+  for (const changed of [...listeners]) changed(backend);
+}
+
+export function setBackendAbsent(backend: Backend, gone: boolean): void {
+  if (absent.has(backend) === gone) return;
+  if (gone) absent.add(backend);
+  else absent.delete(backend);
   merged = null;
   for (const changed of [...listeners]) changed(backend);
 }
@@ -477,20 +488,27 @@ function asSaid(backend: Backend, own: ModelOption[]): ModelOption[] {
 
 // Where a model is looked up, first to last: the picker's list (a backend's
 // own, then what it would never list: a configured provider's models on
-// the Claude CLI, the model a CLI is itself set to), what a backend
-// offered once, the hand-kept entries.
+// the Claude CLI, the model a CLI is itself set to), the lists of the
+// backends there is nothing to run on, what a backend offered once, the
+// hand-kept entries.
 function lookup(): ModelOption[][] {
+  const of = (backend: Backend) => {
+    const hand = MODEL_OPTIONS.filter((m) => m.backend === backend);
+    const own = offered.get(backend);
+    if (!own) return hand;
+    const out = asSaid(backend, own);
+    const foreign = (m: ModelOption) =>
+      backend === "claude" ? !m.id.startsWith("claude-") : m.id.endsWith("/default");
+    return [...out, ...hand.filter((h) => foreign(h) && !out.some((m) => m.id === h.id))];
+  };
   merged ??= {
-    listed: backends().flatMap((backend) => {
-      const hand = MODEL_OPTIONS.filter((m) => m.backend === backend);
-      const own = offered.get(backend);
-      if (!own) return hand;
-      const out = asSaid(backend, own);
-      const foreign = (m: ModelOption) =>
-        backend === "claude" ? !m.id.startsWith("claude-") : m.id.endsWith("/default");
-      return [...out, ...hand.filter((h) => foreign(h) && !out.some((m) => m.id === h.id))];
-    }),
-    gone: [...past].flatMap(([backend, list]) => asSaid(backend, list)),
+    listed: backends()
+      .filter((b) => !absent.has(b))
+      .flatMap(of),
+    gone: [
+      ...[...absent].flatMap(of),
+      ...[...past].flatMap(([backend, list]) => asSaid(backend, list)),
+    ],
   };
   return [merged.listed, merged.gone, MODEL_OPTIONS, LEGACY_MODELS];
 }

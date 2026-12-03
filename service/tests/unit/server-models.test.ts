@@ -20,6 +20,7 @@ import { ClaudeSession } from "../../src/session/claude";
 import {
   MODEL_OPTIONS,
   acpOffer,
+  setBackendAbsent,
   setOfferedModels,
   type Backend,
   type ModelOption,
@@ -35,16 +36,22 @@ import type { Workspace } from "../../src/workspace/workspace";
 
 const BACKENDS: Backend[] = ["claude", "codex", "cursor", "agy", "dsh", "codebuddy"];
 const home = process.env.HOME;
+const cursorKey = process.env.CURSOR_API_KEY;
 const sdk = ClaudeSession.sdk;
 const stops: Array<() => void> = [];
 const bases: string[] = [];
 
 afterEach(() => {
   for (const stop of stops.splice(0)) stop();
-  for (const b of BACKENDS) setOfferedModels(b, []);
+  for (const b of BACKENDS) {
+    setOfferedModels(b, []);
+    setBackendAbsent(b, false);
+  }
   Server.modelReaders = null;
   ClaudeSession.sdk = sdk;
   process.env.HOME = home;
+  if (cursorKey === undefined) delete process.env.CURSOR_API_KEY;
+  else process.env.CURSOR_API_KEY = cursorKey;
   vi.restoreAllMocks();
   vi.useRealTimers();
   for (const b of bases.splice(0)) fs.rmSync(b, { recursive: true, force: true });
@@ -65,6 +72,7 @@ function scratch(workspace = false): { base: string; web: string } {
   fs.writeFileSync(path.join(web, "index.html"), "<html></html>");
   fs.writeFileSync(path.join(base, "config.toml"), "");
   process.env.HOME = path.join(base, "home");
+  delete process.env.CURSOR_API_KEY;
   ClaudeSession.sdk = {
     query: () => {
       throw new Error("real Claude SDK reached from a unit test");
@@ -159,10 +167,53 @@ function readers() {
 describe("the models the backends offer", () => {
   it("gives a client the hand-kept list when no backend was ever heard from", async () => {
     const { base, web } = scratch();
+    fs.writeFileSync(path.join(base, "config.toml"), '[cursor]\napi_key = "key"\n');
     const { models } = await start(base, web);
     expect(models.map((m) => m.id)).toEqual(MODEL_OPTIONS.map((m) => m.id));
     expect(loadSettings(base).models).toBeUndefined();
   });
+
+  it("leaves Cursor's models off the list where there is no key to run them on", async () => {
+    const { base, web } = scratch(true);
+    const { models, add, stop } = await start(base, web);
+    expect(of(models, "cursor")).toEqual([]);
+    expect(models.map((m) => m.id)).toEqual(
+      MODEL_OPTIONS.filter((m) => m.backend !== "cursor").map((m) => m.id),
+    );
+    // An agent already on one keeps what the model takes.
+    expect((await add("G", "cursor/gemini-4-argon")).effortLevels).toEqual([
+      "low",
+      "medium",
+      "high",
+    ]);
+    stop();
+
+    // The key a session falls back on, the server's own environment's.
+    process.env.CURSOR_API_KEY = "key";
+    const again = await start(base, web);
+    expect(of(again.models, "cursor")).toEqual(of(MODEL_OPTIONS, "cursor"));
+  });
+
+  it("lists Cursor's models from when the config has a key till it has none", async () => {
+    const { base, web } = scratch();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const { models, told } = await start(base, web);
+    expect(of(models, "cursor")).toEqual([]);
+    const config = path.join(base, "config.toml");
+    // fs.watchFile polls every two seconds and goes by the file's times.
+    const write = async (text: string, n: number) => {
+      const before = told().length;
+      fs.writeFileSync(config, text);
+      fs.utimesSync(config, new Date(), new Date(Date.now() + n * 5000));
+      await until(() => told().length > before, "the models told anew", 1000);
+    };
+    await write('[cursor]\napi_key = "key"\n', 1);
+    expect(of(told().at(-1)!, "cursor")).toEqual(of(MODEL_OPTIONS, "cursor"));
+    expect(of(told().at(-1)!, "codex")).toEqual(of(MODEL_OPTIONS, "codex"));
+    await write("", 2);
+    expect(of(told().at(-1)!, "cursor")).toEqual([]);
+    expect(told()).toHaveLength(2);
+  }, 15_000);
 
   it("starts from what each backend said last, and tells and saves what one says now", async () => {
     const { base, web } = scratch();
@@ -324,6 +375,8 @@ describe("the models the backends offer", () => {
         }
       ).panelTools.tools.find((t) => t.name === "start_session")!.description;
     expect(described()).not.toContain("gpt-6.2-sol");
+    // No key in this config: a lead is named no model nothing would run.
+    expect(described()).not.toContain("cursor/");
     setOfferedModels("codex", [sol]);
     expect(described()).toContain("gpt-6.2-sol");
     expect(described()).not.toContain("gpt-5.5");

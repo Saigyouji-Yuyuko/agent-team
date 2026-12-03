@@ -56,6 +56,7 @@ type = "local"
 
 # Cursor (optional): the key the cursor/ models run on, a user API key
 # (cursor.com/dashboard/api) or a service account key; runs bill to its plan.
+# Without one the picker lists no cursor/ model.
 # [cursor]
 # api_key = "key_..."
 

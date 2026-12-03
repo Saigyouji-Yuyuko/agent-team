@@ -105,7 +105,8 @@ them.
   (your own `codex login`; with no `codex` installed, `npx codex login` in
   the repository runs the bundled CLI)
 - For Cursor models, a Cursor API key (`[cursor]` below); the SDK is an npm
-  dependency, nothing to install on `PATH`
+  dependency, nothing to install on `PATH`. Without a key the picker lists
+  no Cursor model
 - For the `agy/`, `dsh/` and `codebuddy/` models, that CLI on `PATH` or in
   `~/.local/bin` (`agy`; `dsh`; `codebuddy` or `cbc`), signed in as you use
   it yourself: the panel only starts it and never touches its login
@@ -259,7 +260,9 @@ The numbers come from `~/.codex/models_cache.json`.
 Cursor models are `cursor/` + the id in Cursor's catalog
 (`Cursor.models.list()`, which also lists each model's parameters and
 default variant); the prefix keeps them apart from the Claude and GPT ids
-that catalog shares.
+that catalog shares. They are in the picker only while there is a key to
+run them on (`[cursor] api_key`, or `CURSOR_API_KEY` in the server's
+environment); a config reload adds or removes them.
 
 dsh models are `dsh/` + the model id in dsh's own catalog and CodeBuddy's
 `codebuddy/` + the id its model option lists; `codebuddy/default` runs on

@@ -7,7 +7,7 @@ description: Add or rename a Claude, Codex, Cursor, agy, dsh or CodeBuddy model 
 
 ## Where the picker's list comes from
 
-Each backend says what it offers, and that is the picker (`modelOptions()` in `service/src/config/presets.ts`); the list kept by hand there (`MODEL_OPTIONS`) is the picker only for a backend not heard from yet, and for Cursor, which is not asked.
+Each backend says what it offers, and that is the picker (`modelOptions()` in `service/src/config/presets.ts`); the list kept by hand there (`MODEL_OPTIONS`) is the picker only for a backend not heard from yet, and for Cursor, which is not asked. A backend there is nothing to run on is off the picker (`setBackendAbsent`): Cursor without a key (`[cursor] api_key`, or `CURSOR_API_KEY` in the server's environment; `Server.findCursor`, at the start and on each config reload). Its models stay known (`findModelOption`, `knownModel`), so an agent already on one keeps its levels.
 
 - **Claude**: `readClaudeModels` (`session/claude.ts`), the SDK's `supportedModels()` on a query that is sent no prompt. Aliases (`default`, `opus`, `fable`, …) are listed by the id they resolve to, once each; a model comes with its effort levels and whether it has Fast mode.
 - **Codex**: `readCodexModels` (`session/codex.ts`), `model/list` on a short-lived app-server, without the models it marks hidden; a model comes with its effort levels, its default effort and its service tiers. Never on a session's own connection: the snap player lets a session write only what its recording shows.

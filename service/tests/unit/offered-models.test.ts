@@ -18,6 +18,7 @@ import {
   onModelsChanged,
   pastModels,
   restoreModels,
+  setBackendAbsent,
   setOfferedModels,
   supportsFastMode,
   type Backend,
@@ -33,7 +34,10 @@ const said = JSON.parse(fs.readFileSync(path.join(__dirname, "offered-models.jso
 
 const BACKENDS: Backend[] = ["claude", "codex", "cursor", "agy", "dsh", "codebuddy"];
 afterEach(() => {
-  for (const b of BACKENDS) setOfferedModels(b, []);
+  for (const b of BACKENDS) {
+    setOfferedModels(b, []);
+    setBackendAbsent(b, false);
+  }
 });
 
 const ids = (backend: Backend) =>
@@ -555,6 +559,41 @@ describe("a model its backend no longer offers", () => {
     // The 1M id of a model that has none resolves to the model, and is not one.
     expect(findModelOption("claude-fable-5-2[1m]")?.id).toBe("claude-fable-5-2");
     expect(knownModel("claude-fable-5-2[1m]")).toBe(false);
+  });
+});
+
+describe("a backend there is nothing to run on", () => {
+  it("is off the picker, its models known all the same to an agent on one", () => {
+    const cursor = ids("cursor");
+    expect(cursor).toContain("cursor/gemini-4-argon");
+    let told: Backend[] = [];
+    const off = onModelsChanged((b) => told.push(b));
+    setBackendAbsent("cursor", true);
+    expect(told).toEqual(["cursor"]);
+    expect(ids("cursor")).toEqual([]);
+    expect(modelOptions()).toEqual(MODEL_OPTIONS.filter((m) => m.backend !== "cursor"));
+    expect(knownModel("cursor/gemini-4-argon")).toBe(true);
+    expect(backendForModel("cursor/gemini-4-argon")).toBe("cursor");
+    expect(effortLevelsForModel("cursor/gemini-4-argon")).toEqual(["low", "medium", "high"]);
+
+    // Said again, nobody is told; back, the picker has it as before.
+    told = [];
+    setBackendAbsent("cursor", true);
+    expect(told).toEqual([]);
+    setBackendAbsent("cursor", false);
+    expect(told).toEqual(["cursor"]);
+    expect(ids("cursor")).toEqual(cursor);
+    off();
+  });
+
+  it("keeps what the backend offered for when there is something to run on again", () => {
+    const sol: ModelOption = { id: "gpt-6.2-sol", label: "GPT-6.2-Sol", backend: "codex" };
+    setOfferedModels("codex", [sol]);
+    setBackendAbsent("codex", true);
+    expect(ids("codex")).toEqual([]);
+    expect(findModelOption("gpt-6.2-sol")).toEqual(sol);
+    setBackendAbsent("codex", false);
+    expect(ids("codex")).toEqual(["gpt-6.2-sol"]);
   });
 });
 

@@ -38,6 +38,7 @@ import {
   onModelsChanged,
   pastModels,
   restoreModels,
+  setBackendAbsent,
   setOfferedModels,
   type Backend,
   type ModelOption,
@@ -127,6 +128,7 @@ export class Server {
     if (!fs.existsSync(this.uploadsDir)) fs.mkdirSync(this.uploadsDir, { recursive: true });
     this.config = loadConfig(baseDir);
     setExecutables(this.config.executables);
+    this.findCursor();
     const settings = loadSettings(baseDir);
     this.defaultAccount = settings.defaultAccount ?? null;
     if (this.defaultAccount && !this.config.accounts[this.defaultAccount]) {
@@ -908,6 +910,12 @@ export class Server {
     this.broadcastUI({ type: "default_account", account });
   }
 
+  // Cursor has no CLI to find: its models run on a key, and are offered
+  // only where there is one.
+  private findCursor(): void {
+    setBackendAbsent("cursor", !(this.config.cursor?.api_key || process.env.CURSOR_API_KEY));
+  }
+
   private async logExecutables(): Promise<void> {
     for (const e of await describeExecutables(shippedCodex)) {
       const where = e.path ?? (["claude", "codex"].includes(e.backend) ? "bundled" : "not found");
@@ -931,6 +939,7 @@ export class Server {
         return;
       }
       setExecutables(this.config.executables);
+      this.findCursor();
       if (this.defaultAccount && !this.config.accounts[this.defaultAccount]) {
         this.defaultAccount = null;
         this.updateSettings({ defaultAccount: null });
