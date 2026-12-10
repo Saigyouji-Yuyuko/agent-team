@@ -7,6 +7,8 @@ import {
   RunState,
   BackgroundTask,
   ThinkingStats,
+  TurnUsage,
+  UsageStats,
 } from "../session/claude";
 import type { GitInfo, PrInfo } from "../repo/git";
 import { HostSessionHandle, HostRegistry } from "../session/host";
@@ -65,6 +67,8 @@ export interface Message {
   context?: ContextUsage;
   // Thinking tokens and time of the turn (Claude; from the API usage).
   thinking?: ThinkingStats;
+  // Tokens the turn spent, and the time its model took for them.
+  turnUsage?: TurnUsage;
   // "summary" when the events carry only chips/counts (history pages); the
   // full events arrive via load_message_details.
   detail?: "summary";
@@ -210,6 +214,8 @@ export interface AgentEntry {
   runState?: RunState;
   // Context at the end of the last turn; undefined until looked up.
   lastContext?: ContextUsage | null;
+  // The session's usage when its current reply began.
+  usageMark?: UsageStats;
   // The message the agent got last, and the last one from another session
   // (the same record while nothing came after it).
   input?: TurnInput;
@@ -249,7 +255,7 @@ export interface WorkspaceCallbacks {
     status: MessageStatus,
     content: string,
     events?: StreamEvent[],
-    patch?: Partial<Pick<Message, "context" | "effort" | "thinking">>,
+    patch?: Partial<Pick<Message, "context" | "effort" | "thinking" | "turnUsage">>,
   ) => void;
   onAgentBusy?: (wsId: string, agentId: string) => void;
   onAgentIdle?: (wsId: string, agentId: string) => void;
@@ -532,7 +538,7 @@ export class Workspace {
     status: MessageStatus,
     content: string,
     events?: StreamEvent[],
-    patch?: Partial<Pick<Message, "context" | "effort" | "thinking">>,
+    patch?: Partial<Pick<Message, "context" | "effort" | "thinking" | "turnUsage">>,
   ): void {
     this.changed.add(id);
     this.cb?.onMessageDone(this.id, id, status, content, events, patch);
@@ -578,6 +584,8 @@ export class Workspace {
     const config = session?.nextTurnOptions ?? session?.getState().config;
     const effort = config?.effort ?? session?.effectiveEffort ?? undefined;
     const model = config?.model ?? this.agents.get(agentId)?.info.model;
+    const entry = this.agents.get(agentId);
+    if (entry) entry.usageMark = { ...entry.session.usage };
     return {
       id: genId("msg"),
       kind: "agent",
@@ -804,10 +812,13 @@ export class Workspace {
           }
           if (event.effort) entry.currentMsg.effort = event.effort;
           if (event.thinking) entry.currentMsg.thinking = event.thinking;
+          const turnUsage = spent(entry, entry.currentMsg, event.turnUsage);
+          if (turnUsage) entry.currentMsg.turnUsage = turnUsage;
           const patch = {
             ...(event.context && { context: event.context }),
             ...(event.effort && { effort: event.effort }),
             ...(event.thinking && { thinking: event.thinking }),
+            ...(turnUsage && { turnUsage }),
           };
           this.finished(
             entry.currentMsg.id,
@@ -2078,4 +2089,49 @@ function renderBar(pct: number): string {
 // A turn the user stopped keeps what it said, marked.
 function withInterrupted(content: string): string {
   return content ? `${content}\n\n*\\[interrupted\\]*` : "*\\[interrupted\\]*";
+}
+
+// What a reply's turn spent: the session's usage since the reply began.
+// Without the model's own time from the session, the speed counts the turn
+// less the time its tool calls ran.
+function spent(
+  entry: AgentEntry,
+  msg: Message,
+  told?: StreamEvent["turnUsage"],
+): TurnUsage | undefined {
+  const mark = entry.usageMark;
+  const now = entry.session.usage;
+  entry.usageMark = { ...now };
+  if (!mark) return undefined;
+  const d = (k: keyof UsageStats) => Math.max(0, now[k] - mark[k]);
+  const usage: TurnUsage = {
+    input: d("input_tokens"),
+    output: d("output_tokens"),
+    cacheRead: d("cache_read_tokens"),
+    cacheWrite: d("cache_creation_tokens"),
+  };
+  if (!usage.input && !usage.output && !usage.cacheRead && !usage.cacheWrite) return undefined;
+  if (told?.genMs) usage.genMs = told.genMs;
+  else {
+    const ms = Date.now() - msg.timestamp - toolTime(msg.events ?? []);
+    if (ms > 0) Object.assign(usage, { genMs: ms, approx: true });
+  }
+  if (told?.allOutput != null && told.allOutput > usage.output) usage.allOutput = told.allOutput;
+  return usage;
+}
+
+// The time some tool call of the turn was running, overlaps counted once.
+function toolTime(events: StreamEvent[]): number {
+  const spans = events
+    .filter((e) => e.kind === "tool_use" && e.startedAt != null && e.durationMs != null)
+    .map((e) => [e.startedAt!, e.startedAt! + e.durationMs!] as const)
+    .sort((a, b) => a[0] - b[0]);
+  let total = 0;
+  let end = -Infinity;
+  for (const [from, to] of spans) {
+    if (to <= end) continue;
+    total += to - Math.max(from, end);
+    end = to;
+  }
+  return total;
 }

@@ -1170,3 +1170,57 @@ describe("/model", () => {
     expect(reply(ws)).toContain("is not in the model list");
   });
 });
+
+describe("what a turn spent", () => {
+  it("takes the session's usage since the reply began, the speed over the turn less its tool calls", async () => {
+    vi.useFakeTimers();
+    try {
+      const { ws, emit, session, agentMsgs } = makeWorkspace("gpt-5.5");
+      session.usage = { ...session.usage, input_tokens: 500, output_tokens: 40 };
+      await ws.sendMessage("go");
+      emit({ kind: "text_delta", content: "a" });
+      const t0 = Date.now();
+      // Two overlapping calls run 3s in all.
+      emit({ kind: "tool_use", content: "", toolUseId: "t1", startedAt: t0, durationMs: 2000 });
+      emit({
+        kind: "tool_use",
+        content: "",
+        toolUseId: "t2",
+        startedAt: t0 + 1000,
+        durationMs: 2000,
+      });
+      vi.advanceTimersByTime(5000);
+      session.usage = {
+        ...session.usage,
+        input_tokens: 700,
+        output_tokens: 140,
+        cache_read_tokens: 9000,
+      };
+      emit({ kind: "result", content: "" });
+      expect(agentMsgs().at(-1)!.turnUsage).toEqual({
+        input: 200,
+        output: 100,
+        cacheRead: 9000,
+        cacheWrite: 0,
+        genMs: 2000,
+        approx: true,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("takes the model's own time where the session gives it, and nothing for a turn that spent none", async () => {
+    const { ws, emit, session, agentMsgs } = makeWorkspace();
+    await ws.sendMessage("go");
+    emit({ kind: "text_delta", content: "a" });
+    session.usage = { ...session.usage, output_tokens: 50 };
+    emit({ kind: "result", content: "", turnUsage: { genMs: 500, allOutput: 80 } });
+    expect(agentMsgs().at(-1)!.turnUsage).toMatchObject({ output: 50, genMs: 500, allOutput: 80 });
+    expect(agentMsgs().at(-1)!.turnUsage!.approx).toBeUndefined();
+    await ws.sendMessage("again");
+    emit({ kind: "text_delta", content: "b" });
+    emit({ kind: "result", content: "" });
+    expect(agentMsgs().at(-1)!.turnUsage).toBeUndefined();
+  });
+});

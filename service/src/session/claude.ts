@@ -84,6 +84,9 @@ export interface StreamEvent {
   effort?: string;
   // On result events: thinking tokens and time of the turn's main loop.
   thinking?: ThinkingStats;
+  // On result events: what the session knows of the turn beyond its usage
+  // (the workspace counts the tokens).
+  turnUsage?: Pick<TurnUsage, "genMs" | "allOutput">;
   // On result events: the user stopped the turn (interrupt); the process and
   // its background work go on.
   interrupted?: boolean;
@@ -128,6 +131,21 @@ export interface ThinkingStats {
   durationMs: number;
 }
 
+export interface TurnUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  // Time the model spent answering, for the speed: from the stream where
+  // each call's start and end are seen, else the turn less its tool calls
+  // (approx).
+  genMs?: number;
+  approx?: boolean;
+  // Output of the turn and of every subagent that ran meanwhile (Claude
+  // tells it only per model, not per subagent).
+  allOutput?: number;
+}
+
 export interface SubAgentInfo {
   taskId: string;
   description: string;
@@ -135,7 +153,9 @@ export interface SubAgentInfo {
   agentType?: string;
   status?: "running" | "completed" | "failed" | "stopped";
   lastTool?: string;
-  usage?: { totalTokens: number; toolUses: number; durationMs: number };
+  // totalTokens: the context of its last model call. inputTokens: what all
+  // its calls read, cached or not (its output is not told).
+  usage?: { totalTokens: number; toolUses: number; durationMs: number; inputTokens?: number };
   // From the task's start to its end, by our clock: every kind of task.
   durationMs?: number;
   summary?: string;
@@ -308,6 +328,16 @@ export class ClaudeSession extends EventEmitter {
   // message_delta then reports that block's tokens.
   private thinkingInCall = false;
   private turnThinking: ThinkingStats = { tokens: 0, durationMs: 0 };
+  // The main loop's model calls this turn: their summed time, and when the
+  // one streaming started.
+  private turnGenMs = 0;
+  private callStartedAt = 0;
+  // Output per model the process has reported so far (result.modelUsage
+  // sums over the process's life, subagents included).
+  private modelOutputSeen = 0;
+  // Input of each subagent's calls, by the call that started it and by
+  // message id.
+  private subagentInput = new Map<string, Map<string, number>>();
   // Subagent parent-child tracking: SDK only gives us flat task events, so we
   // reconstruct the hierarchy from tool_use IDs to route nested events correctly.
   private subagentToolMap = new Map<string, string>(); // toolUseId → taskId
@@ -493,6 +523,7 @@ export class ClaudeSession extends EventEmitter {
       fast: this.config.fast,
     };
 
+    this.modelOutputSeen = 0;
     this.queryInstance = query({
       prompt: iterable,
       options,
@@ -529,6 +560,8 @@ export class ClaudeSession extends EventEmitter {
     this.turnStartTime = Date.now();
     this.stepCounter = 0;
     this.turnThinking = { tokens: 0, durationMs: 0 };
+    this.turnGenMs = 0;
+    this.callStartedAt = 0;
     this.updateRunState();
   }
 
@@ -710,6 +743,52 @@ export class ClaudeSession extends EventEmitter {
   async stopTask(taskId: string): Promise<void> {
     if (!this.queryInstance) throw new Error("No active session");
     await this.queryInstance.stopTask(taskId);
+  }
+
+  // A subagent's assistant message repeats its usage on each content
+  // block; its input fields are final from the first, its output is not
+  // (snap fixtures claude/agent, claude/nested-agent).
+  private noteSubagentInput(callId: string, msg: SDKAssistantMessage): void {
+    const u = msg.message?.usage as unknown as Record<string, number> | undefined;
+    const id = msg.message?.id;
+    if (!u || !id) return;
+    let calls = this.subagentInput.get(callId);
+    if (!calls) this.subagentInput.set(callId, (calls = new Map<string, number>()));
+    calls.set(
+      id,
+      (u.input_tokens ?? 0) +
+        (u.cache_read_input_tokens ?? 0) +
+        (u.cache_creation_input_tokens ?? 0),
+    );
+  }
+
+  private subagentUsage(
+    callId: string | undefined,
+    raw: unknown,
+    done = false,
+  ): SubAgentInfo["usage"] {
+    const calls = callId ? this.subagentInput.get(callId) : undefined;
+    if (done && callId) this.subagentInput.delete(callId);
+    if (!raw) return undefined;
+    const u = raw as Record<string, number>;
+    const inputTokens = calls ? [...calls.values()].reduce((a, b) => a + b, 0) : 0;
+    return {
+      totalTokens: u.total_tokens ?? 0,
+      toolUses: u.tool_uses ?? 0,
+      durationMs: u.duration_ms ?? 0,
+      ...(inputTokens && { inputTokens }),
+    };
+  }
+
+  private allOutputSince(modelUsage: unknown): number | undefined {
+    if (!modelUsage || typeof modelUsage !== "object") return undefined;
+    let total = 0;
+    for (const m of Object.values(modelUsage as Record<string, { outputTokens?: number }>)) {
+      total += m?.outputTokens ?? 0;
+    }
+    const since = total - (total >= this.modelOutputSeen ? this.modelOutputSeen : 0);
+    this.modelOutputSeen = total;
+    return since;
   }
 
   private cleanupTask(taskId: string): void {
@@ -1189,13 +1268,7 @@ export class ClaudeSession extends EventEmitter {
               agentType: sys.subagent_type as string | undefined,
               status: "running",
               lastTool: sys.last_tool_name as string | undefined,
-              usage: sys.usage
-                ? {
-                    totalTokens: (sys.usage as Record<string, number>).total_tokens ?? 0,
-                    toolUses: (sys.usage as Record<string, number>).tool_uses ?? 0,
-                    durationMs: (sys.usage as Record<string, number>).duration_ms ?? 0,
-                  }
-                : undefined,
+              usage: this.subagentUsage(sys.tool_use_id as string | undefined, sys.usage),
               summary: sys.summary as string | undefined,
             },
           } as StreamEvent;
@@ -1229,13 +1302,7 @@ export class ClaudeSession extends EventEmitter {
               description: "",
               status: sys.status as SubAgentInfo["status"],
               ...withDuration(this.elapsed(this.taskStartedAt, taskId)),
-              usage: sys.usage
-                ? {
-                    totalTokens: (sys.usage as Record<string, number>).total_tokens ?? 0,
-                    toolUses: (sys.usage as Record<string, number>).tool_uses ?? 0,
-                    durationMs: (sys.usage as Record<string, number>).duration_ms ?? 0,
-                  }
-                : undefined,
+              usage: this.subagentUsage(sys.tool_use_id as string | undefined, sys.usage, true),
               summary: sys.summary as string | undefined,
             },
           } as StreamEvent;
@@ -1395,6 +1462,7 @@ export class ClaudeSession extends EventEmitter {
 
     if (parentToolUseId) {
       const taskId = this.subagentToolMap.get(parentToolUseId);
+      this.noteSubagentInput(parentToolUseId, msg);
       for (const block of content) {
         const b = block as unknown as Record<string, unknown>;
         const blockType = b.type as string;
@@ -1608,6 +1676,7 @@ export class ClaudeSession extends EventEmitter {
 
     if (eventType === "message_start") {
       this.thinkingInCall = false;
+      this.callStartedAt = Date.now();
     } else if (eventType === "content_block_start") {
       const block = (event as unknown as Record<string, unknown>).content_block as
         Record<string, unknown> | undefined;
@@ -1618,6 +1687,10 @@ export class ClaudeSession extends EventEmitter {
         this.emit("event", { kind: "thinking_delta", content: "" });
       }
     } else if (eventType === "message_delta") {
+      if (this.callStartedAt) {
+        this.turnGenMs += Date.now() - this.callStartedAt;
+        this.callStartedAt = 0;
+      }
       const usage = (event as unknown as Record<string, unknown>).usage as
         { output_tokens_details?: { thinking_tokens?: number } } | undefined;
       const tokens = usage?.output_tokens_details?.thinking_tokens ?? 0;
@@ -1675,7 +1748,20 @@ export class ClaudeSession extends EventEmitter {
         this.turnThinking.tokens || this.turnThinking.durationMs
           ? { ...this.turnThinking }
           : undefined;
-      this.emit("event", { kind: "result", content: text, context, effort, thinking });
+      const genMs = this.turnGenMs;
+      const allOutput = this.allOutputSince(result.modelUsage);
+      const turnUsage =
+        genMs || allOutput != null
+          ? { ...(genMs && { genMs }), ...(allOutput != null && { allOutput }) }
+          : undefined;
+      this.emit("event", {
+        kind: "result",
+        content: text,
+        context,
+        effort,
+        thinking,
+        ...(turnUsage && { turnUsage }),
+      });
     } else if (this.interruptRequested) {
       this.emit("event", { kind: "result", content: "", interrupted: true });
     } else {
@@ -1691,6 +1777,8 @@ export class ClaudeSession extends EventEmitter {
     this.interruptRequested = false;
     this.scheduleCalls.clear();
     this.turnThinking = { tokens: 0, durationMs: 0 };
+    this.turnGenMs = 0;
+    this.callStartedAt = 0;
     this.thinkingStartedAt = 0;
     this.usage.turns++;
     if (this.turnStartTime) {

@@ -541,6 +541,30 @@ describe("message status row and timestamps", () => {
     expect(container.querySelector(".message-status")!.textContent).not.toContain("effort");
   });
 
+  it("shows what the turn read and wrote and how fast, approximate where the turn was timed whole", () => {
+    const usage = { input: 4, output: 170, cacheRead: 50911, cacheWrite: 3614 };
+    const { container, rerender } = render(
+      <MessageItem
+        msg={{ ...base, turnUsage: { ...usage, genMs: 1500, allOutput: 271 } }}
+        agents={[agent]}
+      />,
+    );
+    const chip = () => container.querySelector<HTMLElement>(".usage-chip")!;
+    expect(chip().textContent).toBe("↑55k ↓170 (271 with subagents) · 113 tok/s");
+    expect(chip().title).toContain("50,911 from cache");
+    expect(chip().title).toContain("1.5s of model time");
+    rerender(
+      <MessageItem
+        msg={{ ...base, turnUsage: { ...usage, genMs: 2000, approx: true } }}
+        agents={[agent]}
+      />,
+    );
+    expect(chip().textContent).toBe("↑55k ↓170 · ~85 tok/s");
+    expect(chip().title).toContain("the turn less its tool calls");
+    rerender(<MessageItem msg={{ ...base, turnUsage: usage }} agents={[agent]} />);
+    expect(chip().textContent).toBe("↑55k ↓170");
+  });
+
   it("keeps thinking time and tokens out of the header", () => {
     const { container } = render(
       <MessageItem

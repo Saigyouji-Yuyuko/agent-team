@@ -1466,6 +1466,78 @@ describe("thinking: live view, block time, turn totals", () => {
   });
 });
 
+describe("what a turn spent", () => {
+  const partial = (event: Record<string, unknown>, parent: string | null = null) => ({
+    type: "stream_event",
+    parent_tool_use_id: parent,
+    event,
+  });
+  const result = (modelUsage: Record<string, { outputTokens: number }>) => ({
+    type: "result",
+    subtype: "success",
+    result: "done",
+    usage: { output_tokens: 30 },
+    modelUsage,
+  });
+
+  afterEach(() => vi.useRealTimers());
+
+  it("times the main loop's calls, not the time between them nor a subagent's", () => {
+    vi.useFakeTimers();
+    const { events, dispatch } = makeSession();
+    dispatch(partial({ type: "message_start" }));
+    vi.advanceTimersByTime(1200);
+    dispatch(partial({ type: "message_delta", usage: { output_tokens: 20 } }));
+    // A tool runs; a subagent's call streams meanwhile.
+    vi.advanceTimersByTime(5000);
+    dispatch(partial({ type: "message_start" }, "toolu_sub"));
+    vi.advanceTimersByTime(900);
+    dispatch(partial({ type: "message_delta", usage: { output_tokens: 99 } }, "toolu_sub"));
+    dispatch(partial({ type: "message_start" }));
+    vi.advanceTimersByTime(300);
+    dispatch(partial({ type: "message_delta", usage: { output_tokens: 10 } }));
+    dispatch(result({ "claude-sonnet-5": { outputTokens: 30 } }));
+    expect(events.find((e) => e.kind === "result")!.turnUsage).toEqual({
+      genMs: 1500,
+      allOutput: 30,
+    });
+  });
+
+  it("counts every model's output since the last turn, a new process from zero", () => {
+    const { events, dispatch } = makeSession();
+    const all = () => events.filter((e) => e.kind === "result").map((e) => e.turnUsage?.allOutput);
+    dispatch(result({ a: { outputTokens: 100 }, b: { outputTokens: 20 } }));
+    dispatch(result({ a: { outputTokens: 150 }, b: { outputTokens: 60 } }));
+    dispatch(result({ a: { outputTokens: 40 } }));
+    expect(all()).toEqual([120, 90, 40]);
+  });
+
+  it("sums what a subagent's calls read, once per call, under the call that started it", () => {
+    const { events, dispatch } = makeSession();
+    dispatch(taskStarted({ task_type: "local_agent", subagent_type: "Explore" }));
+    const call = (id: string, cacheRead: number) => ({
+      type: "assistant",
+      parent_tool_use_id: "toolu_1",
+      message: {
+        id,
+        role: "assistant",
+        content: [{ type: "text", text: "…" }],
+        usage: {
+          input_tokens: 2,
+          cache_read_input_tokens: cacheRead,
+          cache_creation_input_tokens: 10,
+        },
+      },
+    });
+    dispatch(call("m1", 100));
+    dispatch(call("m1", 100));
+    dispatch(call("m2", 200));
+    dispatch(taskNotification({ usage: { total_tokens: 212, tool_uses: 1, duration_ms: 900 } }));
+    const done = events.find((e) => e.kind === "subagent_done")!;
+    expect(done.subagent!.usage!.inputTokens).toBe(112 + 212);
+  });
+});
+
 describe("background task list", () => {
   it("exposes live tasks with kind and start time and announces changes", () => {
     const session = new ClaudeSession({ cwd: "/tmp" });

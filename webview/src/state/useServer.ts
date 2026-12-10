@@ -43,7 +43,9 @@ export interface SubAgentInfo {
   taskType?: string;
   status?: "running" | "completed" | "failed" | "stopped";
   lastTool?: string;
-  usage?: { totalTokens: number; toolUses: number; durationMs: number };
+  // totalTokens: the context of its last model call; inputTokens: what all
+  // its calls read.
+  usage?: { totalTokens: number; toolUses: number; durationMs: number; inputTokens?: number };
   // From the task's start to its end: every kind of task.
   durationMs?: number;
   summary?: string;
@@ -85,6 +87,18 @@ export interface ContextUsage {
 export interface ThinkingStats {
   tokens: number;
   durationMs: number;
+}
+
+// What a turn spent; genMs is the model's time (approx: the turn less its
+// tool calls). allOutput counts the subagents that ran meanwhile too.
+export interface TurnUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+  genMs?: number;
+  approx?: boolean;
+  allOutput?: number;
 }
 
 export interface StreamEvent {
@@ -267,6 +281,7 @@ export interface Message {
   model?: string;
   context?: ContextUsage;
   thinking?: ThinkingStats;
+  turnUsage?: TurnUsage;
   // History pages arrive as summaries; full events load on first expand.
   detail?: "summary";
   // A thinking block streaming in right now, and when it started (client
@@ -756,6 +771,7 @@ export function useServer() {
           const context = msg.context as ContextUsage | undefined;
           const effort = msg.effort as string | undefined;
           const thinking = msg.thinking as ThinkingStats | undefined;
+          const turnUsage = msg.turnUsage as TurnUsage | undefined;
           // The completion payload strips subagent transcripts, so events
           // still waiting for a frame must land first or the live tail is lost.
           flushStreamEvents();
@@ -775,6 +791,7 @@ export function useServer() {
                     ...(context ? { context } : {}),
                     ...(effort ? { effort } : {}),
                     ...(thinking ? { thinking } : {}),
+                    ...(turnUsage ? { turnUsage } : {}),
                   };
                 }),
               };

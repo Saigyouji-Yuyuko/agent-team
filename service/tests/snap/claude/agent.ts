@@ -26,8 +26,22 @@ export default fixture({
     expect(card.events!.map((e) => e.kind)).toEqual(["tool_use", "text"]);
     expect(card.events![0].toolResult).toContain("sub");
     expect(card.summary).toContain("sub");
-    expect(card.usage).toEqual({ totalTokens: 15891, toolUses: 1, durationMs: 3958 });
+    // inputTokens: its two calls' input, cache reads and writes; their
+    // output_tokens (17, 2) are the stream's start, not the calls' output.
+    expect(card.usage).toEqual({
+      totalTokens: 15891,
+      toolUses: 1,
+      durationMs: 3958,
+      inputTokens: 30955,
+    });
     expect(m.status).toBe("done");
+    expect(m.turnUsage).toMatchObject({
+      input: 4,
+      output: 170,
+      cacheRead: 50911,
+      cacheWrite: 3614,
+      allOutput: 271,
+    });
 
     const start = r.events.find((e) => e.kind === "subagent_start")!.subagent!;
     expect(start).toMatchObject({

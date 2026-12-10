@@ -9,7 +9,7 @@ import {
   useContext,
 } from "react";
 import type { ReactNode } from "react";
-import type { Message, MessageOrigin, AgentInfo, StreamEvent } from "../state/useServer";
+import type { Message, MessageOrigin, AgentInfo, StreamEvent, TurnUsage } from "../state/useServer";
 import { splitEvents, timelineBlocks } from "./events";
 import { toolNameOf, toolSummary } from "../state/stream";
 import { copySelectionAsMarkdown } from "./clipboard";
@@ -279,7 +279,7 @@ export function chipLabelFor(toolName: string): string {
 // Effort, fast mode and context occupancy line under an agent message
 // header. Thinking time and tokens show on the blocks in the steps.
 export function MessageStatus({ msg }: { msg: Message }) {
-  if (!msg.effort && !msg.fast && !msg.context) return null;
+  if (!msg.effort && !msg.fast && !msg.context && !msg.turnUsage) return null;
   const ctx = msg.context;
   const pct =
     ctx && ctx.window > 0 ? Math.min(100, Math.round((ctx.tokens / ctx.window) * 100)) : null;
@@ -307,7 +307,30 @@ export function MessageStatus({ msg }: { msg: Message }) {
           ctx {formatTokens(ctx.tokens)} / {formatTokens(ctx.window)} · {pct}%
         </span>
       )}
+      {msg.turnUsage && <TurnUsageChip u={msg.turnUsage} />}
     </div>
+  );
+}
+
+function TurnUsageChip({ u }: { u: TurnUsage }) {
+  const read = u.input + u.cacheRead + u.cacheWrite;
+  const rate = u.genMs && u.output ? Math.round(u.output / (u.genMs / 1000)) : null;
+  const title = [
+    `Read ${read.toLocaleString()} tokens: ${u.input.toLocaleString()} new, ${u.cacheRead.toLocaleString()} from cache, ${u.cacheWrite.toLocaleString()} written to cache`,
+    `Wrote ${u.output.toLocaleString()} tokens`,
+    u.allOutput != null &&
+      `Wrote ${u.allOutput.toLocaleString()} tokens with the subagents that ran meanwhile`,
+    u.genMs &&
+      `${u.approx ? "About " : ""}${formatDuration(u.genMs)} of model time${u.approx ? " (the turn less its tool calls)" : ""}`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  return (
+    <span className="status-chip usage-chip" title={title}>
+      ↑{formatTokens(read)} ↓{formatTokens(u.output)}
+      {u.allOutput != null && ` (${formatTokens(u.allOutput)} with subagents)`}
+      {rate != null && ` · ${u.approx ? "~" : ""}${rate} tok/s`}
+    </span>
   );
 }
 
@@ -532,7 +555,13 @@ export const SubAgentItem = memo(function SubAgentItem({
   // Records from before it was measured: the CLI's time of a finished agent.
   const ran = sa.durationMs ?? (isRunning ? undefined : sa.usage?.durationMs);
   const usageStr = sa.usage
-    ? `${Math.round(sa.usage.totalTokens / 1000)}k tokens · ${sa.usage.toolUses} tools`
+    ? [
+        `ctx ${formatTokens(sa.usage.totalTokens)}`,
+        sa.usage.inputTokens && `read ${formatTokens(sa.usage.inputTokens)}`,
+        `${sa.usage.toolUses} tools`,
+      ]
+        .filter(Boolean)
+        .join(" · ")
     : null;
 
   const headerParts: string[] = [];
@@ -626,7 +655,14 @@ export const SubAgentItem = memo(function SubAgentItem({
               <MdBlock>{sa.summary}</MdBlock>
             </div>
           )}
-          {usageStr && <div className="subagent-usage">{usageStr}</div>}
+          {usageStr && (
+            <div
+              className="subagent-usage"
+              title="ctx: the context of its last model call; read: what all its calls read, cached or not. Its output is not reported."
+            >
+              {usageStr}
+            </div>
+          )}
         </div>
       )}
     </div>

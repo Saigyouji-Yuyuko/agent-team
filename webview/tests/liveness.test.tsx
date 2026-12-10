@@ -267,7 +267,7 @@ describe("message_done status patch", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it("applies the effort and context reported at the end of the turn", () => {
+  it("applies the effort, context and usage reported at the end of the turn", () => {
     const { result } = renderHook(() => useServer());
     const ws = FakeSocket.instances[0];
     const w = { id: "w", name: "w", project: "p", hostId: "h", cwd: "/", agents: [], messages: [] };
@@ -294,11 +294,13 @@ describe("message_done status patch", () => {
         content: "ok",
         effort: "medium",
         context: { tokens: 4000, window: 264600 },
+        turnUsage: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4, genMs: 50 },
       });
     });
     const m = result.current.workspaces[0].messages[0];
     expect(m.effort).toBe("medium");
     expect(m.context).toEqual({ tokens: 4000, window: 264600 });
+    expect(m.turnUsage).toEqual({ input: 1, output: 2, cacheRead: 3, cacheWrite: 4, genMs: 50 });
   });
 
   it("ends a live thinking block and records the turn's thinking", () => {
