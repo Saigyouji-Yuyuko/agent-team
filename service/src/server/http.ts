@@ -19,6 +19,8 @@ export interface ProjectPaths {
 
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
+  ".htm": "text/html; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
@@ -41,6 +43,13 @@ const GZIP_EXTS = new Set([".js", ".css", ".html", ".json", ".svg", ".webmanifes
 
 // Everything that is not the WebSocket: login, the app bundle, uploads,
 // file previews and layout debug snapshots.
+export const PAGE_ROUTE = "/api/file/page";
+
+// A request from a sandboxed page (a previewed HTML file): its origin is opaque.
+export function fromSandbox(req: http.IncomingMessage): boolean {
+  return req.headers.origin === "null";
+}
+
 export class HttpHandler {
   // Pre-compressed static assets (the JS bundle is ~600 KB raw; gzip is
   // roughly a quarter of that). Cached by path + mtime.
@@ -69,6 +78,14 @@ export class HttpHandler {
       // count as a public icon.
       const pathname = path.posix.normalize(decodeURIComponent(url.pathname));
 
+      // A previewed page runs in a sandbox, its origin "null": it may read
+      // files beside it, never change anything.
+      if (fromSandbox(req) && req.method !== "GET" && req.method !== "HEAD") {
+        res.statusCode = 403;
+        res.end("Forbidden");
+        return;
+      }
+
       if (this.auth.enabled) {
         if (pathname === "/login") {
           this.auth.handleLogin(req, res);
@@ -87,6 +104,22 @@ export class HttpHandler {
 
       if (req.method === "POST" && pathname === "/debug/snapshot") {
         this.handleSnapshot(req, res);
+        return;
+      }
+
+      // An HTML file as a page, addressed by its path so that what it links
+      // relatively (styles, scripts, images) resolves beside it.
+      if (req.method === "GET" && pathname.startsWith(`${PAGE_ROUTE}/`)) {
+        const abs = pathname.slice(PAGE_ROUTE.length);
+        this.sendRaw(
+          abs,
+          res,
+          (e) => {
+            res.statusCode = (e as NodeJS.ErrnoException).code === "ENOENT" ? 404 : 400;
+            res.end(e instanceof Error ? e.message : "Cannot open");
+          },
+          true,
+        );
         return;
       }
 
@@ -369,7 +402,13 @@ export class HttpHandler {
 
   // Headers go out only once the file is open, so an unreadable file is
   // still an error response; a cancelled download closes the file.
-  private sendRaw(abs: string, res: http.ServerResponse, fail: (e: unknown) => void): void {
+  // `page`: a page of the preview, its scripts run in the sandbox.
+  private sendRaw(
+    abs: string,
+    res: http.ServerResponse,
+    fail: (e: unknown) => void,
+    page = false,
+  ): void {
     fs.promises.stat(abs).then((stat) => {
       if (!stat.isFile()) return fail(new NotRegularFile());
       const stream = fs.createReadStream(abs);
@@ -381,7 +420,8 @@ export class HttpHandler {
         res.setHeader("Content-Type", MIME[ext] ?? "application/octet-stream");
         // A previewed .html/.svg must not run script on the app's origin; a
         // sandboxed PDF would not render at all.
-        if (ext !== ".pdf") res.setHeader("Content-Security-Policy", "sandbox");
+        if (page) res.setHeader("Content-Security-Policy", "sandbox allow-scripts");
+        else if (ext !== ".pdf") res.setHeader("Content-Security-Policy", "sandbox");
         res.setHeader("X-Content-Type-Options", "nosniff");
         res.setHeader("Cache-Control", "no-store");
         const name = encodeURIComponent(path.basename(abs));

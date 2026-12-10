@@ -270,6 +270,33 @@ describe("file previews", () => {
     expect((await request("/", { headers: { Cookie: cookie } })).status).toBe(200);
   });
 
+  it("serve an HTML file as a sandboxed page, the files beside it by relative path", async () => {
+    const site = path.join(dir, "my site");
+    fs.mkdirSync(site);
+    fs.writeFileSync(path.join(site, "index.html"), "<link href=a.css>");
+    fs.writeFileSync(path.join(site, "a.css"), "h1{}");
+    const page = (p: string) =>
+      request(`/api/file/page${p.split("/").map(encodeURIComponent).join("/")}`, {
+        headers: { Cookie: cookie },
+      });
+    const html = await page(path.join(site, "index.html"));
+    expect(html.status).toBe(200);
+    expect(html.headers["content-type"]).toContain("text/html");
+    expect(html.headers["content-security-policy"]).toBe("sandbox allow-scripts");
+    const css = await page(path.join(site, "a.css"));
+    expect(css.headers["content-type"]).toContain("text/css");
+    expect((await page(path.join(site, "none.js"))).status).toBe(404);
+  });
+
+  it("let a sandboxed page read, never write", async () => {
+    const res = await request("/upload", {
+      method: "POST",
+      headers: { Cookie: cookie, Origin: "null" },
+      body: "x",
+    });
+    expect(res.status).toBe(403);
+  });
+
   it("do not open a pipe or a device, which would block the server", async () => {
     const fifo = path.join(dir, "pipe");
     execFileSync("mkfifo", [fifo]);

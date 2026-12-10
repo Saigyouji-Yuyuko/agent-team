@@ -159,6 +159,26 @@ describe("FilesPanel", () => {
     await waitFor(() => expect(requested.at(-1)).toBe("/w/docs/api/ref.md"));
   });
 
+  it("renders an HTML file as a page in a sandbox, its source a click away", async () => {
+    views = {
+      "out/report.html": {
+        kind: "text",
+        path: "/w/out/my report.html",
+        size: 30,
+        content: "<h1>Report</h1>",
+        truncated: false,
+      },
+    };
+    const { container, getByText } = open("out/report.html");
+    await waitFor(() => expect(container.querySelector("iframe.file-html")).not.toBeNull());
+    const frame = container.querySelector("iframe.file-html")!;
+    expect(frame.getAttribute("src")).toBe("api/file/page/w/out/my%20report.html");
+    expect(frame.getAttribute("sandbox")).not.toContain("allow-same-origin");
+    fireEvent.click(getByText("Source"));
+    expect(container.querySelector("iframe")).toBeNull();
+    expect(container.querySelector(".code-view")).not.toBeNull();
+  });
+
   it("reads a note's paths as the board does: notes/, ./ from the note, the rest from the session", async () => {
     const note = (path: string, content: string, ref?: string): FileView => ({
       kind: "text",

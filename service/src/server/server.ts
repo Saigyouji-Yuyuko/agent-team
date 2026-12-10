@@ -55,7 +55,7 @@ import { summarizeMessages } from "../workspace/summary";
 import { ProjectManager, type ProjectHost } from "../project/manager";
 import { Auth } from "./auth";
 import { mergeLocalCommands } from "./commands";
-import { HttpHandler } from "./http";
+import { HttpHandler, fromSandbox } from "./http";
 import { QuotaMonitor } from "./quota";
 import { SystemMonitor } from "./system";
 
@@ -174,7 +174,8 @@ export class Server {
     this.httpServer = http.createServer((req, res) => this.http.handle(req, res));
     this.wss = new WebSocketServer({
       server: this.httpServer,
-      verifyClient: (info: { req: http.IncomingMessage }) => this.auth.isAuthenticated(info.req),
+      verifyClient: (info: { req: http.IncomingMessage }) =>
+        !fromSandbox(info.req) && this.auth.isAuthenticated(info.req),
       // History pages and stream events are highly repetitive JSON; deflate
       // cuts them several-fold, which matters most on mobile links.
       perMessageDeflate: { threshold: 1024 },

@@ -248,6 +248,12 @@ export interface FileRoot {
   path: string;
 }
 
+// An HTML file as a page, each segment of its path kept, so that what it
+// links relatively resolves beside it.
+export function pageUrl(abs: string): string {
+  return `api/file/page${abs.split("/").map(encodeURIComponent).join("/")}`;
+}
+
 // Read-only preview of a file or folder, in the Files panel: code with line
 // numbers (jumping to the referenced line), rendered markdown, images,
 // folder listings; and the branch's changes against its base, file by
@@ -333,6 +339,7 @@ export function FilesPanel({
   const path = view?.path ?? ("path" in load && load.path ? load.path : ref.path);
   const raw = `api/file/raw?ws=${encodeURIComponent(wsId)}&path=${encodeURIComponent(path)}`;
   const isMarkdown = view?.kind === "text" && languageFor(path) === "markdown";
+  const isHtml = view?.kind === "text" && /\.html?$/i.test(path);
   const go = (next: FileRef) => {
     setSource(!!next.line);
     setRef(next);
@@ -470,7 +477,7 @@ export function FilesPanel({
         <span className="fp-path" title={path}>
           <bdi>{shownPath(path, root, roots.length > 1)}</bdi>
         </span>
-        {isMarkdown && (
+        {(isMarkdown || isHtml) && (
           <button className="fp-btn" onClick={() => setSource((v) => !v)}>
             {source ? "Preview" : "Source"}
           </button>
@@ -507,7 +514,14 @@ export function FilesPanel({
         {"error" in load && <div className="file-note file-error">{load.error}</div>}
         {view?.kind === "dir" && <DirView view={view} open={open} />}
         {view?.kind === "text" &&
-          (isMarkdown && !source ? (
+          (isHtml && !source ? (
+            <iframe
+              className="file-html"
+              title={path}
+              src={pageUrl(path)}
+              sandbox="allow-scripts allow-popups allow-modals"
+            />
+          ) : isMarkdown && !source ? (
             <div className="file-markdown message-content">
               <FileOpenContext.Provider value={openRef}>
                 <MdBlock>{view.content}</MdBlock>
