@@ -227,8 +227,11 @@ export class QuotaMonitor {
   }
 
   private fetchForToken(token: string, body: string, cb: (entry: QuotaEntry | null) => void): void {
+    // OAuth tokens (sk-ant-oat01-…) are refused as x-api-key ("invalid x-api-key"):
+    // they go as a Bearer token with the oauth beta header.
     const apiHeaders = {
-      "x-api-key": token,
+      Authorization: `Bearer ${token}`,
+      "anthropic-beta": "oauth-2025-04-20",
       "Content-Type": "application/json",
       "anthropic-version": "2023-06-01",
     };

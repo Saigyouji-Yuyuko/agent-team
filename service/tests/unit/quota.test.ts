@@ -20,7 +20,9 @@ vi.mock("https", () => {
     opts: { headers: Record<string, string> },
     onResponse: (res: unknown) => void,
   ) => {
-    const token = opts.headers["x-api-key"];
+    // The API refuses an OAuth token anywhere but a Bearer header with the oauth beta.
+    const bearer = /^Bearer (.+)$/.exec(opts.headers.Authorization ?? "");
+    const token = opts.headers["anthropic-beta"] === "oauth-2025-04-20" && bearer ? bearer[1] : "";
     net.requests.push(token);
     const req = Object.assign(new EventEmitter(), {
       write: () => {},
