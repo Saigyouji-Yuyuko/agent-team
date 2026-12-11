@@ -284,6 +284,21 @@ function createInputStream(): {
   return { iterable, controller };
 }
 
+// A refusal's banner: the headline, then why — the category and the API's
+// own explanation when it gave one, and the CLI's message unless it only
+// repeats that explanation.
+function refusalReport(headline: string, sys: Record<string, unknown>): string {
+  const category = sys.api_refusal_category as string | null | undefined;
+  const explanation = (sys.api_refusal_explanation as string | null | undefined)?.trim();
+  const content = (sys.content as string | undefined)?.trim();
+  const lines = [headline];
+  lines.push(`Category: ${category || "unspecified"}`);
+  if (explanation) lines.push(`Reason: ${explanation}`);
+  if (content && content !== explanation) lines.push(content);
+  if (!explanation && !content) lines.push("Reason: the API gave no explanation.");
+  return lines.join("\n\n");
+}
+
 export class ClaudeSession extends EventEmitter {
   sessionId: string | null = null;
   config: SessionConfig;
@@ -1317,16 +1332,20 @@ export class ClaudeSession extends EventEmitter {
           const to = (sys.fallback_model as string) ?? "unknown";
           // The turn continues on the fallback model: a banner, not an error
           // that would finalize the reply and split it into two bubbles.
+          // Only a subagent's answer can still get here (scope "local"):
+          // the session itself pauses instead (switchModelsOnFlag: false).
           this.emit("event", {
             kind: "notice",
             level: "warning",
-            content: `Model refused and fell back: ${from} → ${to}`,
+            content: refusalReport(`Model refused and fell back: ${from} → ${to}`, sys),
           });
         } else if (sys.subtype === "model_refusal_no_fallback") {
-          const category = (sys.category as string) ?? "";
           this.emit("event", {
             kind: "error",
-            content: `Model refused${category ? ` (${category})` : ""} — no fallback configured`,
+            content: refusalReport(
+              "Safeguards flagged this turn — the session is paused, not switched to another model.",
+              sys,
+            ),
           });
         } else if (sys.subtype === "compact_boundary") {
           const meta = sys.compact_metadata as Record<string, unknown> | undefined;
@@ -2021,11 +2040,11 @@ export class ClaudeSession extends EventEmitter {
     if (this.config.effort) {
       opts.effort = this.config.effort as EffortLevel;
     }
-    if (this.config.fast) {
-      // Fast mode is a settings key rather than a query option; the flag
-      // settings layer outranks the user's settings.json.
-      opts.settings = { fastMode: true };
-    }
+    // Fast mode is a settings key rather than a query option; the flag
+    // settings layer outranks the user's settings.json. A message the
+    // safeguards flag pauses the session (the turn ends with the reason)
+    // rather than carrying on silently on another model.
+    opts.settings = { switchModelsOnFlag: false, ...(this.config.fast && { fastMode: true }) };
     // The panel can stop each background task, so an interrupt may spare them.
     opts.perTaskStopAffordance = true;
     if (this.config.permissionMode) {

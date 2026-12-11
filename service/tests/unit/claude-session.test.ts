@@ -1595,6 +1595,52 @@ describe("other frames", () => {
     expect(events[0].content).toContain("a → b");
   });
 
+  it("says why a subagent's answer fell back", () => {
+    const { events, dispatch } = makeSession();
+    dispatch({
+      type: "system",
+      subtype: "model_refusal_fallback",
+      session_id: "s",
+      scope: "local",
+      original_model: "a",
+      fallback_model: "b",
+      api_refusal_category: "cyber",
+      api_refusal_explanation: "Looks like malware development.",
+      content: "Switched to b",
+    });
+    expect(events[0].content).toContain("Category: cyber");
+    expect(events[0].content).toContain("Reason: Looks like malware development.");
+    expect(events[0].content).toContain("Switched to b");
+  });
+
+  it("ends a turn the safeguards flagged with their reason", () => {
+    const { events, dispatch } = makeSession();
+    dispatch({
+      type: "system",
+      subtype: "model_refusal_no_fallback",
+      session_id: "s",
+      original_model: "a",
+      request_id: null,
+      api_refusal_category: "bio",
+      api_refusal_explanation: "Pathogen enhancement.",
+      content: "Pathogen enhancement.",
+    });
+    expect(events).toHaveLength(1);
+    expect(events[0].kind).toBe("error");
+    expect(events[0].content).toContain("paused");
+    expect(events[0].content).toContain("Category: bio");
+    expect(events[0].content).toContain("Reason: Pathogen enhancement.");
+    // The CLI's message only repeated the explanation: once.
+    expect(events[0].content.split("Pathogen enhancement.")).toHaveLength(2);
+  });
+
+  it("says so when a flagged turn came with no reason", () => {
+    const { events, dispatch } = makeSession();
+    dispatch({ type: "system", subtype: "model_refusal_no_fallback", session_id: "s" });
+    expect(events[0].content).toContain("Category: unspecified");
+    expect(events[0].content).toContain("no explanation");
+  });
+
   it("pairs tool_result blocks that arrive inside assistant messages", () => {
     const { events, dispatch } = makeSession();
     dispatch({
@@ -2597,6 +2643,17 @@ describe("panel tools a subagent may not call", () => {
 
   it("adds no hook for a lead, whose tools any of its agents may call", () => {
     expect(options(leadToolset(api, project, "/n", ["m"])).hooks).toBeUndefined();
+  });
+
+  it("pauses on a flagged message instead of switching models, fast or not", () => {
+    const build = (fast?: boolean) =>
+      (
+        new ClaudeSession({ cwd: "/tmp", fast }) as unknown as {
+          buildOptions(sdk: unknown): Options;
+        }
+      ).buildOptions({ query: () => null }).settings;
+    expect(build()).toEqual({ switchModelsOnFlag: false });
+    expect(build(true)).toEqual({ switchModelsOnFlag: false, fastMode: true });
   });
 
   it("tells every agent a wake-up needs no /loop, on top of Claude Code's own prompt", () => {
