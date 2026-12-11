@@ -106,7 +106,9 @@ async function uploadImage(file: File): Promise<{ name: string; url: string }> {
   const contentType = blob instanceof File ? blob.type || "image/jpeg" : "image/jpeg";
   const res = await fetch("upload", {
     method: "POST",
-    headers: { "Content-Type": contentType, "X-Filename": file.name },
+    // A header carries ISO-8859-1 only: a name in Chinese, or the narrow
+    // space in a macOS screenshot's, made fetch throw before sending.
+    headers: { "Content-Type": contentType, "X-Filename": encodeURIComponent(file.name) },
     credentials: "include",
     body: blob,
   });

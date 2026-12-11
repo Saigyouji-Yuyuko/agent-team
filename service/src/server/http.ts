@@ -50,6 +50,17 @@ export function fromSandbox(req: http.IncomingMessage): boolean {
   return req.headers.origin === "null";
 }
 
+// The webview sends the upload's name percent-encoded (a header holds
+// ISO-8859-1 only); a name that does not decode is taken as it came.
+export function decodeFilename(header: string | undefined): string {
+  if (!header) return "image.jpg";
+  try {
+    return decodeURIComponent(header);
+  } catch {
+    return header;
+  }
+}
+
 export class HttpHandler {
   // Pre-compressed static assets (the JS bundle is ~600 KB raw; gzip is
   // roughly a quarter of that). Cached by path + mtime.
@@ -447,7 +458,7 @@ export class HttpHandler {
     });
     req.on("end", () => {
       const buffer = Buffer.concat(chunks);
-      const rawName = (req.headers["x-filename"] as string) || "image.jpg";
+      const rawName = decodeFilename(req.headers["x-filename"] as string | undefined);
       const ext = path.extname(rawName) || ".jpg";
       const filename = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
       const filePath = path.join(this.uploadsDir, filename);

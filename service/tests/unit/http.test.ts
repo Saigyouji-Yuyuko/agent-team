@@ -10,7 +10,7 @@ import * as os from "os";
 import * as path from "path";
 import * as zlib from "zlib";
 import { Auth } from "../../src/server/auth";
-import { HttpHandler } from "../../src/server/http";
+import { HttpHandler, decodeFilename } from "../../src/server/http";
 import type { AuthConfig } from "../../src/config/config";
 
 let base: string;
@@ -345,5 +345,17 @@ describe("file previews", () => {
     };
     expect(view.truncated).toBe(true);
     expect(view.entries[0]).toMatchObject({ name: "zz-sub", dir: true });
+  });
+});
+
+describe("decodeFilename", () => {
+  it("decodes the name the webview percent-encoded", () => {
+    const name = "截屏2026-12-11 下午4.10.00.png";
+    expect(decodeFilename(encodeURIComponent(name))).toBe(name);
+  });
+
+  it("takes a name that does not decode as it came, and defaults a missing one", () => {
+    expect(decodeFilename("100%.png")).toBe("100%.png");
+    expect(decodeFilename(undefined)).toBe("image.jpg");
   });
 });
