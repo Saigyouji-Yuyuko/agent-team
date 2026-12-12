@@ -109,3 +109,27 @@ describe("a message with a conversation segment", () => {
     ).rejects.toThrow("no longer there");
   });
 });
+
+describe("a message with attached files", () => {
+  it("names each file by its own name and where it was saved; images go to the Read tool", async () => {
+    const registry = new HostRegistry();
+    const host = new FakeHost();
+    registry.register(host);
+    const w = new Workspace("w1", "w1", "p", "local", "/repo", registry, {
+      onNewMessage: () => {},
+      onStreamEvent: () => {},
+      onMessageDone: () => {},
+    });
+    w.addAgent("Claude", "claude-opus-5-5", "a", "c", { backend: "claude" });
+    const claude = host.lastSession as FakeSession;
+    await w.sendMessage("see these", undefined, [
+      { name: "日志.txt", url: "uploads/1-a.txt", path: "/up/1-a.txt" },
+      { name: "shot.png", url: "uploads/2-b.png", path: "/up/2-b.png" },
+    ]);
+    const prompt = claude.sent[0];
+    expect(prompt).toContain("[User attached file(s), saved at:\n日志.txt: /up/1-a.txt]");
+    expect(prompt).toContain("Use the Read tool to view:\n/up/2-b.png]");
+    expect(prompt).not.toContain("/up/1-a.txt\n/up/2-b.png");
+    expect(prompt.trimEnd().endsWith("see these")).toBe(true);
+  });
+});

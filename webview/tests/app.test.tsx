@@ -543,6 +543,57 @@ describe("a conversation segment", () => {
   });
 });
 
+describe("attachments", () => {
+  it("takes any file, uploads it as it is, and sends it", async () => {
+    const uploads: Array<{ type: string; name: string; body: unknown }> = [];
+    vi.stubGlobal("fetch", (_url: string, init: RequestInit) => {
+      const h = init.headers as Record<string, string>;
+      uploads.push({ type: h["Content-Type"], name: h["X-Filename"], body: init.body });
+      return Promise.resolve(
+        new Response(JSON.stringify({ name: "x", url: `uploads/${uploads.length}` })),
+      );
+    });
+    const sock = boot([settled(1)]);
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    expect(input.getAttribute("accept")).toBeNull();
+    const log = new File(["log"], "server.log", { type: "" });
+    const png = new File(["png"], "shot.png", { type: "image/png" });
+    fireEvent.change(input, { target: { files: [log, png] } });
+    const chip = document.querySelector(".file-preview-item")!;
+    expect(chip.textContent).toContain("server.log");
+    expect(document.querySelectorAll(".image-preview-item img")).toHaveLength(1);
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    await act(async () => {});
+    await act(async () => {});
+    // As picked: no re-encoding, images included.
+    expect(uploads).toEqual([
+      { type: "application/octet-stream", name: "server.log", body: log },
+      { type: "image/png", name: "shot.png", body: png },
+    ]);
+    expect(sock.frames().filter((f) => f.type === "send_message")).toMatchObject([
+      { images: [{ url: "uploads/1" }, { url: "uploads/2" }] },
+    ]);
+  });
+
+  it("shows a sent file as a download, an image as itself", () => {
+    boot([
+      {
+        ...settled(1),
+        kind: "user",
+        agentId: null,
+        images: [
+          { name: "server.log", url: "uploads/1-a.log" },
+          { name: "shot.png", url: "uploads/2-b.png" },
+        ],
+      },
+    ]);
+    const file = document.querySelector(".msg-file") as HTMLAnchorElement;
+    expect(file.textContent).toContain("server.log");
+    expect(file.getAttribute("download")).toBe("server.log");
+    expect(document.querySelectorAll(".msg-images img")).toHaveLength(1);
+  });
+});
+
 describe("agent avatars", () => {
   it("shows the quoted agent's avatar as an image, not its file path", () => {
     boot([settled(1)], { agents: [{ ...AGENT, avatar: "avatars/Alice.jpg" }] });

@@ -18,7 +18,7 @@ import { workCount } from "./panels/SessionTasks";
 import { FilesPanel, type CodeQuote } from "./panels/FilesPanel";
 import { fileRoots, scopeSessions, scopeSummary, sessionState, stateSummary } from "./panels/scope";
 import { FileOpenContext, parseFileRef, type FileRef } from "./chat/fileRef";
-import { extractImageFiles, installMacCtrlClipboard } from "./chat/clipboard";
+import { extractFiles, installMacCtrlClipboard } from "./chat/clipboard";
 import { installMacTextKeys } from "./chat/textKeys";
 import { isImeKeyEvent } from "./chat/ime";
 import { AgentAvatar } from "./workspace/avatar";
@@ -59,68 +59,27 @@ export { EventItem, SubAgentItem, StepGroup, MessageItem, BannerItem } from "./c
 export { AddAgentDialog, CreateWorkspaceDialog, ConfirmDialog } from "./workspace/dialogs";
 export { Sidebar } from "./sidebar/Sidebar";
 
-function compressToBlob(file: File, maxDim = 1600, quality = 0.85): Promise<Blob> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    const src = URL.createObjectURL(file);
-    img.onload = () => {
-      try {
-        let { width, height } = img;
-        if (width > maxDim || height > maxDim) {
-          const scale = maxDim / Math.max(width, height);
-          width = Math.round(width * scale);
-          height = Math.round(height * scale);
-        }
-        const canvas = document.createElement("canvas");
-        canvas.width = width;
-        canvas.height = height;
-        canvas.getContext("2d")!.drawImage(img, 0, 0, width, height);
-        canvas.toBlob(
-          (blob) => {
-            URL.revokeObjectURL(src);
-            if (blob) resolve(blob);
-            else reject(new Error("toBlob returned null"));
-          },
-          "image/jpeg",
-          quality,
-        );
-      } catch (e) {
-        URL.revokeObjectURL(src);
-        reject(e instanceof Error ? e : new Error(String(e)));
-      }
-    };
-    img.onerror = () => {
-      URL.revokeObjectURL(src);
-      reject(new Error(`Failed to load image: ${file.name}`));
-    };
-    img.src = src;
-  });
-}
-
-async function uploadImage(file: File): Promise<{ name: string; url: string }> {
-  let blob: Blob;
-  try {
-    blob = await Promise.race([
-      compressToBlob(file),
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error("Compression timeout")), 10000),
-      ),
-    ]);
-  } catch {
-    blob = file;
-  }
-  const contentType = blob instanceof File ? blob.type || "image/jpeg" : "image/jpeg";
+async function uploadFile(file: File): Promise<{ name: string; url: string }> {
   const res = await fetch("upload", {
     method: "POST",
     // A header carries ISO-8859-1 only: a name in Chinese, or the narrow
     // space in a macOS screenshot's, made fetch throw before sending.
-    headers: { "Content-Type": contentType, "X-Filename": encodeURIComponent(file.name) },
+    headers: {
+      "Content-Type": file.type || "application/octet-stream",
+      "X-Filename": encodeURIComponent(file.name),
+    },
     credentials: "include",
-    body: blob,
+    body: file,
   });
+  if (res.status === 413) throw new Error(`${file.name} is over 50 MB`);
   if (!res.ok) throw new Error(`Upload failed: ${res.status}`);
   return res.json() as Promise<{ name: string; url: string }>;
 }
+
+const pending = (file: File) => ({
+  file,
+  preview: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
+});
 
 // Paging back to a search hit: the server's maximum page, and how far back
 // to go before giving up.
@@ -383,7 +342,8 @@ export function App() {
     const t = setTimeout(() => setSidebarShield(false), 400);
     return () => clearTimeout(t);
   }, [sidebarOpen]);
-  const [pendingImages, setPendingImages] = useState<Array<{ file: File; preview: string }>>([]);
+  // preview: an object URL, for images only.
+  const [pendingImages, setPendingImages] = useState<Array<{ file: File; preview?: string }>>([]);
   const [uploading, setUploading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const composingRef = useRef(false);
@@ -1225,16 +1185,14 @@ export function App() {
 
   const handleFileSelect = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(e.target.files || []);
-    const newImages = files
-      .filter((f) => f.type.startsWith("image/"))
-      .map((file) => ({ file, preview: URL.createObjectURL(file) }));
-    setPendingImages((prev) => [...prev, ...newImages]);
+    setPendingImages((prev) => [...prev, ...files.map(pending)]);
     e.target.value = "";
   }, []);
 
   const removePendingImage = useCallback((index: number) => {
     setPendingImages((prev) => {
-      URL.revokeObjectURL(prev[index].preview);
+      const { preview } = prev[index];
+      if (preview) URL.revokeObjectURL(preview);
       return prev.filter((_, i) => i !== index);
     });
   }, []);
@@ -1254,10 +1212,10 @@ export function App() {
       if (pendingImages.length > 0) {
         setUploading(true);
         try {
-          images = await Promise.all(pendingImages.map(({ file }) => uploadImage(file)));
+          images = await Promise.all(pendingImages.map(({ file }) => uploadFile(file)));
         } catch (e) {
-          console.error("Image upload failed:", e);
-          alert(`Image upload failed: ${e instanceof Error ? e.message : String(e)}`);
+          console.error("Upload failed:", e);
+          alert(`Upload failed: ${e instanceof Error ? e.message : String(e)}`);
           return;
         } finally {
           setUploading(false);
@@ -1279,7 +1237,7 @@ export function App() {
     // Not sent: the draft, images and quote stay for another try.
     if (!sent) return;
     if (pendingImages.length > 0) {
-      pendingImages.forEach((img) => URL.revokeObjectURL(img.preview));
+      pendingImages.forEach((img) => img.preview && URL.revokeObjectURL(img.preview));
       setPendingImages([]);
     }
     setQuotedMsg(null);
@@ -1666,8 +1624,16 @@ export function App() {
                 {pendingImages.length > 0 && (
                   <div className="image-preview-strip">
                     {pendingImages.map((img, i) => (
-                      <div key={i} className="image-preview-item">
-                        <img src={img.preview} alt={img.file.name} />
+                      <div
+                        key={i}
+                        className={`image-preview-item${img.preview ? "" : " file-preview-item"}`}
+                        title={img.file.name}
+                      >
+                        {img.preview ? (
+                          <img src={img.preview} alt={img.file.name} />
+                        ) : (
+                          <span className="file-preview-name">{img.file.name}</span>
+                        )}
                         <button
                           className="image-preview-remove"
                           onClick={() => removePendingImage(i)}
@@ -1682,7 +1648,6 @@ export function App() {
                   <input
                     ref={fileInputRef}
                     type="file"
-                    accept="image/*"
                     multiple
                     hidden
                     onChange={handleFileSelect}
@@ -1691,7 +1656,7 @@ export function App() {
                     className="btn-attach"
                     onClick={() => fileInputRef.current?.click()}
                     disabled={!hasAgents}
-                    title="Attach image"
+                    title="Attach files"
                   >
                     +
                   </button>
@@ -1713,13 +1678,10 @@ export function App() {
                       compositionEndTsRef.current = e.timeStamp;
                     }}
                     onPaste={(e) => {
-                      const imgs = extractImageFiles(e.clipboardData);
-                      if (imgs.length === 0) return;
+                      const files = extractFiles(e.clipboardData);
+                      if (files.length === 0) return;
                       e.preventDefault();
-                      setPendingImages((prev) => [
-                        ...prev,
-                        ...imgs.map((file) => ({ file, preview: URL.createObjectURL(file) })),
-                      ]);
+                      setPendingImages((prev) => [...prev, ...files.map(pending)]);
                     }}
                     disabled={!hasAgents}
                     placeholder={

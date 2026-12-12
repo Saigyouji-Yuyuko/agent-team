@@ -38,6 +38,8 @@ export interface ForwardRef {
   preview: string;
 }
 
+export const isImageName = (name: string) => /\.(png|jpe?g|gif|webp|bmp)$/i.test(name);
+
 export interface Message {
   id: string;
   kind: MessageKind;
@@ -1316,8 +1318,14 @@ export class Workspace {
       segment = built.segment;
       prompt = `${built.text}\n\n${prompt || "请先阅读上面的对话片段。"}`;
     }
-    if (images?.length) {
-      const refs = images.map((img) => img.path).join("\n");
+    const pictures = images?.filter((f) => isImageName(f.path)) ?? [];
+    const files = images?.filter((f) => !isImageName(f.path)) ?? [];
+    if (files.length) {
+      const refs = files.map((f) => `${f.name}: ${f.path}`).join("\n");
+      prompt = `[User attached file(s), saved at:\n${refs}]\n\n${prompt || "Please look at the attached file(s)."}`;
+    }
+    if (pictures.length) {
+      const refs = pictures.map((img) => img.path).join("\n");
       prompt = `[User attached image(s). Use the Read tool to view:\n${refs}]\n\n${prompt || "Please look at the attached image(s)."}`;
     }
 

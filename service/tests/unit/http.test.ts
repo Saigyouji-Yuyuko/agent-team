@@ -229,6 +229,15 @@ describe("uploads and snapshots", () => {
     expect(fs.existsSync(path.join(base, "escape.sh"))).toBe(false);
     expect(fs.readFileSync(path.join(uploads, path.basename(b.url)), "utf-8")).toBe("#!/bin/sh");
 
+    const bare = await request("/upload", {
+      method: "POST",
+      headers: { Cookie: cookie, "x-filename": "Makefile" },
+      body: "all:",
+    });
+    expect((JSON.parse(bare.body.toString()) as { url: string }).url).toMatch(
+      /^uploads\/\d+-[a-z0-9]+$/,
+    );
+
     const back = await request(`/${a.url}`, { headers: { Cookie: cookie } });
     expect(back.body.toString()).toBe("img");
     expect(back.headers["content-security-policy"]).toBe("sandbox");

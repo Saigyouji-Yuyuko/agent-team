@@ -3,7 +3,7 @@ import {
   installMacCtrlClipboard,
   selectionToMarkdown,
   copySelectionAsMarkdown,
-  extractImageFiles,
+  extractFiles,
   MAX_COPY_HTML,
 } from "../src/chat/clipboard";
 
@@ -92,7 +92,7 @@ describe("copySelectionAsMarkdown", () => {
   });
 });
 
-describe("extractImageFiles", () => {
+describe("extractFiles", () => {
   function dt(items: Array<{ kind: string; type: string; file?: File | null }>): DataTransfer {
     return {
       items: items.map((i) => ({
@@ -103,21 +103,22 @@ describe("extractImageFiles", () => {
     } as unknown as DataTransfer;
   }
 
-  it("returns image files from a paste and ignores text items", () => {
+  it("returns the files of a paste, images or not, and ignores text items", () => {
     const png = new File(["x"], "shot.png", { type: "image/png" });
-    const files = extractImageFiles(
+    const pdf = new File([], "doc.pdf");
+    const files = extractFiles(
       dt([
         { kind: "string", type: "text/plain" },
         { kind: "file", type: "image/png", file: png },
-        { kind: "file", type: "application/pdf", file: new File([], "doc.pdf") },
+        { kind: "file", type: "application/pdf", file: pdf },
       ]),
     );
-    expect(files).toEqual([png]);
+    expect(files).toEqual([png, pdf]);
   });
 
   it("handles null DataTransfer and file items without a file", () => {
-    expect(extractImageFiles(null)).toEqual([]);
-    expect(extractImageFiles(dt([{ kind: "file", type: "image/png", file: null }]))).toEqual([]);
+    expect(extractFiles(null)).toEqual([]);
+    expect(extractFiles(dt([{ kind: "file", type: "image/png", file: null }]))).toEqual([]);
   });
 });
 

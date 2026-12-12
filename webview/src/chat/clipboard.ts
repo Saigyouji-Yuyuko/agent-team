@@ -86,11 +86,11 @@ function selectionText(): string | null {
 }
 
 // Image files from a paste event's DataTransfer (Ctrl+V a screenshot).
-export function extractImageFiles(dt: DataTransfer | null): File[] {
+export function extractFiles(dt: DataTransfer | null): File[] {
   if (!dt) return [];
   const files: File[] = [];
   for (const item of Array.from(dt.items ?? [])) {
-    if (item.kind === "file" && item.type.startsWith("image/")) {
+    if (item.kind === "file") {
       const f = item.getAsFile();
       if (f) files.push(f);
     }

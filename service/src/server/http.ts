@@ -459,7 +459,8 @@ export class HttpHandler {
     req.on("end", () => {
       const buffer = Buffer.concat(chunks);
       const rawName = decodeFilename(req.headers["x-filename"] as string | undefined);
-      const ext = path.extname(rawName) || ".jpg";
+      // A file named without an extension (Makefile) keeps none.
+      const ext = /^\.[\w-]{1,16}$/.test(path.extname(rawName)) ? path.extname(rawName) : "";
       const filename = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
       const filePath = path.join(this.uploadsDir, filename);
       fs.writeFileSync(filePath, buffer);

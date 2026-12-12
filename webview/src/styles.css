@@ -2319,6 +2319,40 @@ button.action-target:hover {
   justify-content: center;
   cursor: pointer;
 }
+.file-preview-item {
+  display: flex;
+  align-items: center;
+  width: auto;
+  max-width: 180px;
+  padding: 0 24px 0 10px;
+  background: var(--bg-secondary);
+}
+.file-preview-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.msg-images a.msg-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 260px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: var(--text-primary);
+  text-decoration: none;
+  background: var(--bg-secondary);
+}
+.msg-file-icon {
+  flex-shrink: 0;
+}
+.msg-file-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .msg-images {
   display: flex;
   align-items: flex-start;

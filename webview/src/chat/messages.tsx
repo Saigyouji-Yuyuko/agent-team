@@ -1264,11 +1264,24 @@ export const MessageItem = memo(function MessageItem({
 
             {msg.images && msg.images.length > 0 && (
               <div className="msg-images">
-                {msg.images.map((img, i) => (
-                  <a key={i} href={img.url} target="_blank" rel="noopener noreferrer">
-                    <img src={img.url} alt={img.name} />
-                  </a>
-                ))}
+                {msg.images.map((img, i) =>
+                  /\.(png|jpe?g|gif|webp|bmp)$/i.test(img.url) ? (
+                    <a key={i} href={img.url} target="_blank" rel="noopener noreferrer">
+                      <img src={img.url} alt={img.name} />
+                    </a>
+                  ) : (
+                    <a
+                      key={i}
+                      className="msg-file"
+                      href={img.url}
+                      download={img.name}
+                      title={img.name}
+                    >
+                      <span className="msg-file-icon">📄</span>
+                      <span className="msg-file-name">{img.name}</span>
+                    </a>
+                  ),
+                )}
               </div>
             )}
 
