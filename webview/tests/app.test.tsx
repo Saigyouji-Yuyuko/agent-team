@@ -638,6 +638,23 @@ describe("a failed turn", () => {
   });
 });
 
+describe("ends of commands", () => {
+  it("names the command whose end reached the agent", () => {
+    const ended: Message = {
+      id: "e1",
+      kind: "user",
+      agentId: null,
+      content: "[agent-team panel] Background task r1-ab12 (`make`) exited with code 0 after 40 s.",
+      timestamp: 5000,
+      status: "done",
+      from: { workspaceId: "w1", name: "r1-ab12", role: "task" },
+    };
+    boot([settled(1), ended]);
+    expect(document.querySelector("#msg-e1 .from-author")!.textContent).toBe("Command · r1-ab12");
+    expect(document.querySelector("#msg-e1 .avatar-from")!.textContent).toBe("▸");
+  });
+});
+
 describe("the sidebar drawer", () => {
   it("takes the second tap of a double tap on a session as it closes", () => {
     boot([settled(1)], { others: ["w2"] });

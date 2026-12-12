@@ -34,7 +34,7 @@ function indexPath(baseDir: string): string {
 
 let tmpCounter = 0;
 
-function writeJson(file: string, data: unknown): void {
+export function writeJson(file: string, data: unknown): void {
   const dir = path.dirname(file);
   ensureDir(dir);
   const tmp = `${file}.${process.pid}-${++tmpCounter}.tmp`;
@@ -42,7 +42,7 @@ function writeJson(file: string, data: unknown): void {
   fs.renameSync(tmp, file);
 }
 
-function readJson<T>(file: string): T | null {
+export function readJson<T>(file: string): T | null {
   if (!fs.existsSync(file)) return null;
   try {
     return JSON.parse(fs.readFileSync(file, "utf-8")) as T;

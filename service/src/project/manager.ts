@@ -7,6 +7,7 @@ import { gitCommitsSince, gitHead, gitStatus, gitWorktrees, repositoryRoot } fro
 import type { EntryInfo, EntryKind, SessionRow, SqlValue } from "../workspace/history-index";
 import type { HistoryService } from "../workspace/history-service";
 import {
+  fromSession,
   CARRY_ON,
   originLabel,
   type Message,
@@ -280,7 +281,7 @@ export class ProjectManager {
       for (const w of list) {
         w.projectLink = { projectId: project.id, role: "worker", unreported: true };
         const tools = this.toolsFor(w);
-        for (const a of w.agents.values()) a.session.setPanelTools?.(tools);
+        w.setPanelTools(tools);
         this.host.saveWorkspaceNow(w);
       }
       this.changed(project.id);
@@ -326,7 +327,7 @@ export class ProjectManager {
     const project = this.ensureFor(w.cwd);
     w.projectLink = { projectId: project.id, role: "worker", unreported: true };
     const tools = this.toolsFor(w);
-    for (const a of w.agents.values()) a.session.setPanelTools?.(tools);
+    w.setPanelTools(tools);
     this.host.saveWorkspaceNow(w);
     this.host.workspaceChanged(w);
   }
@@ -346,7 +347,7 @@ export class ProjectManager {
     // The tools' instructions carry the name.
     for (const w of this.members(id)) {
       const tools = this.toolsFor(w);
-      for (const a of w.agents.values()) a.session.setPanelTools?.(tools);
+      w.setPanelTools(tools);
     }
     this.changed(id);
   }
@@ -361,7 +362,7 @@ export class ProjectManager {
         continue;
       }
       w.projectLink = undefined;
-      for (const a of w.agents.values()) a.session.setPanelTools?.(null);
+      w.setPanelTools(null);
       this.dropQueuedFromLead(w);
       this.host.saveWorkspaceNow(w);
       this.host.workspaceChanged(w);
@@ -539,7 +540,7 @@ export class ProjectManager {
     for (const w of this.host.workspaces()) {
       if (w.projectLink?.role !== "lead" || this.named.get(w) === models) continue;
       const tools = this.toolsFor(w);
-      for (const a of w.agents.values()) a.session.setPanelTools?.(tools);
+      w.setPanelTools(tools);
     }
   }
 
@@ -582,7 +583,7 @@ export class ProjectManager {
       this.forget(w);
     }
     const tools = this.toolsFor(w);
-    for (const a of w.agents.values()) a.session.setPanelTools?.(tools);
+    w.setPanelTools(tools);
     this.host.saveWorkspaceNow(w);
     this.host.workspaceChanged(w);
     this.changed(link.projectId);
@@ -1947,7 +1948,7 @@ export function awaitsUser(w: Workspace): boolean {
   if (!task) return false;
   return w.lastTurns().some(({ input, replies, stopped }) => {
     const from = asked(messages, input);
-    if (from.from && from.id !== task.id) return false;
+    if (fromSession(from.from) && from.id !== task.id) return false;
     const last = replies[replies.length - 1];
     if (stopped || last?.status !== "done" || last.content.endsWith(INTERRUPTED)) return false;
     // A refused finish_task (a context too long, say) reported nothing.
@@ -1975,7 +1976,7 @@ function asked(messages: Message[], input: Message): Message {
   while (i > 0) {
     let j = i - 1;
     if (m.from?.role === "panel") {
-      while (j >= 0 && !(messages[j].kind === "user" && messages[j].from)) j--;
+      while (j >= 0 && !(messages[j].kind === "user" && fromSession(messages[j].from))) j--;
     } else if (m.from?.role === "lead") {
       while (j >= 0 && messages[j].kind !== "user") j--;
       const last = messages
@@ -1983,7 +1984,7 @@ function asked(messages: Message[], input: Message): Message {
         .filter((x) => x.kind === "agent")
         .pop();
       const cut = last?.status === "error" || !!last?.content.endsWith(INTERRUPTED);
-      if (!cut || !messages[j]?.from) break;
+      if (!cut || !fromSession(messages[j]?.from)) break;
     } else {
       break;
     }

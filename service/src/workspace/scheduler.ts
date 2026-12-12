@@ -1,7 +1,7 @@
 // What an agent does next, from what waits for it. Pure: the workspace
 // builds the view, acts on the answer and asks again until it waits.
 
-export type ItemKind = "user" | "session";
+export type ItemKind = "user" | "session" | "task";
 
 // Why the queue holds: a rate limit's retry (only the retry ends it), the
 // project manager spacing worker starts, a restart spacing the turns it
@@ -42,6 +42,9 @@ export function decide(v: SchedView): Decision {
   if (v.cut) return { act: "carry_on" };
   const session = v.queue.find((i) => i.kind === "session");
   if (session) return { act: "dispatch", ids: [session.id], wake: false };
+  // Ends of commands, and a wake-up due with them, reach it as one turn.
+  const tasks = v.queue.filter((i) => i.kind === "task").map((i) => i.id);
+  if (tasks.length) return { act: "dispatch", ids: tasks, wake: v.wakeDue };
   if (v.wakeDue) return { act: "wake" };
   return { act: "wait" };
 }

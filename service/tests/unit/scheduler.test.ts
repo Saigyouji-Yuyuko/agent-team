@@ -15,20 +15,27 @@ const view = (v: Partial<SchedView>): SchedView => ({
 });
 const u = (id: string) => ({ id, kind: "user" as const });
 const s = (id: string) => ({ id, kind: "session" as const });
+const t = (id: string) => ({ id, kind: "task" as const });
 
 describe("decide", () => {
   it("waits while a turn runs, whatever waits", () => {
     expect(decide(view({ running: true, queue: [u("a")], cut: true }))).toEqual({ act: "wait" });
   });
 
-  it("puts the user's messages first, then a cut turn's carry-on, then other sessions', then a wake-up", () => {
-    const all = view({ cut: true, wakeDue: true, queue: [s("s1"), u("u1")] });
+  it("puts the user's messages first, then a cut turn's carry-on, then other sessions', then ends of commands, then a wake-up", () => {
+    const all = view({ cut: true, wakeDue: true, queue: [s("s1"), t("t1"), u("u1"), t("t2")] });
     expect(decide(all)).toEqual({ act: "dispatch", ids: ["u1"], wake: false });
-    expect(decide({ ...all, queue: [s("s1")] })).toEqual({ act: "carry_on" });
-    expect(decide({ ...all, cut: false, queue: [s("s1")] })).toEqual({
+    expect(decide({ ...all, queue: [s("s1"), t("t1"), t("t2")] })).toEqual({ act: "carry_on" });
+    expect(decide({ ...all, cut: false, queue: [t("t1"), s("s1")] })).toEqual({
       act: "dispatch",
       ids: ["s1"],
       wake: false,
+    });
+    // Ends that wait together, with a wake-up due, go as one turn.
+    expect(decide({ ...all, cut: false, queue: [t("t1"), t("t2")] })).toEqual({
+      act: "dispatch",
+      ids: ["t1", "t2"],
+      wake: true,
     });
     expect(decide({ ...all, cut: false, queue: [] })).toEqual({ act: "wake" });
     expect(decide(view({}))).toEqual({ act: "wait" });
@@ -146,6 +153,73 @@ describe("the queue", () => {
     await ws.sendMessage("go");
     ws.abortAll("restart");
     await tick();
+    expect(session.sent).toEqual(["go"]);
+    ws.dispose();
+  });
+});
+
+describe("ends of commands", () => {
+  it("reach an idle agent as a turn of their own, after what it was sent, and together", async () => {
+    const { ws, agent, session } = makeWorkspace();
+    await ws.sendMessage("go");
+    ws.notifyTask(agent.id, "t1", "[Command t1 ended] exit 0");
+    ws.deliver("from the lead", LEAD, "lead prompt");
+    ws.notifyTask(agent.id, "t2", "[Command t2 ended] exit 1");
+    await end(session);
+    expect(session.sent.at(-1)).toBe("lead prompt");
+    await end(session);
+    expect(session.sent.at(-1)).toBe("[Command t1 ended] exit 0\n\n[Command t2 ended] exit 1");
+    const ends = ws.messages.filter((m) => m.from?.role === "task");
+    expect(ends.map((m) => m.status)).toEqual(["done", "done"]);
+    ws.dispose();
+  });
+
+  it("wait for a start slot when they would start an idle agent", async () => {
+    const host = new FakeHost();
+    const registry = new HostRegistry();
+    registry.register(host);
+    const ws = new Workspace("ws-1", "t", "p", "local", "/tmp", registry, {
+      onNewMessage: () => {},
+      onStreamEvent: () => {},
+      onMessageDone: () => {},
+      startSlot: () => 30,
+    });
+    ws.addAgent("A", "claude-fable-5", "a", "#888", { backend: "claude" });
+    const session = host.lastSession!;
+    session.emit("taskEnd", "t1", "[Command t1 was cut off]");
+    await tick();
+    expect(session.sent).toEqual([]);
+    await until(() => session.sent.length === 1, "the slot's end");
+    expect(session.sent).toEqual(["[Command t1 was cut off]"]);
+    expect(ws.messages.at(-2)?.from).toMatchObject({ role: "task", name: "t1" });
+    ws.dispose();
+  });
+
+  it("wait while the workspace is archived, and go once it is back", async () => {
+    const { ws, agent, session } = makeWorkspace();
+    ws.archivedAt = Date.now();
+    session.emit("taskEnd", "t1", "[Command t1 ended] exit 0");
+    await tick();
+    expect(session.sent).toEqual([]);
+    ws.archivedAt = null;
+    ws.dequeueNext(agent.id);
+    expect(session.sent).toEqual(["[Command t1 ended] exit 0"]);
+    ws.dispose();
+  });
+
+  it("go into a running turn that takes one", async () => {
+    const { ws, agent, session } = makeWorkspace();
+    const steered: string[] = [];
+    Object.assign(session, {
+      steer: (text: string) => {
+        steered.push(text);
+        return Promise.resolve(true);
+      },
+    });
+    await ws.sendMessage("go");
+    ws.notifyTask(agent.id, "t1", "[Command t1 ended] exit 0");
+    await tick();
+    expect(steered).toEqual(["[Command t1 ended] exit 0"]);
     expect(session.sent).toEqual(["go"]);
     ws.dispose();
   });

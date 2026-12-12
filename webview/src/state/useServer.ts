@@ -164,7 +164,7 @@ export interface ProjectLink {
 export interface MessageOrigin {
   workspaceId: string;
   name: string;
-  role: "lead" | "worker" | "peer" | "panel";
+  role: "lead" | "worker" | "peer" | "panel" | "task";
   projectId?: string;
 }
 

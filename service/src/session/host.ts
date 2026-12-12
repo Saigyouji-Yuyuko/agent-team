@@ -13,6 +13,14 @@ import { AgySession } from "./agy";
 import { DshSession } from "./dsh";
 import { CodebuddySession } from "./codebuddy";
 import type { PanelToolset } from "../project/tools";
+import { taskTools } from "./agy-tasks";
+import { CommandRunner, RUN_INSTRUCTIONS } from "./runner";
+
+// Where an agent's own `run` runs, and for whom (runner.ts).
+export interface RunScope {
+  workspaceId: string;
+  cwd: string;
+}
 
 export interface HostSessionHandle extends EventEmitter {
   sessionId: string | null;
@@ -47,7 +55,9 @@ export interface HostSessionHandle extends EventEmitter {
   // its prompt for the workspace to send, under `banner` if it names one.
   readonly wakeDue?: boolean;
   takeWake?(): { prompt: string; reason: string; banner?: string } | null;
-  setPanelTools?(tools: PanelToolset | null): void;
+  // `run`: the agent's own `run` beside the panel's tools (none for agy,
+  // which has its own).
+  setPanelTools?(tools: PanelToolset | null, run?: RunScope | null): void;
   stopTask?(taskId: string): Promise<void>;
   simulateRateLimit?(info: { rateLimitType?: string; resetsAt?: number }): void;
   setProviderEnv?(env: Record<string, string> | undefined): void;
@@ -72,21 +82,88 @@ export interface Host {
   createSession(agentId: string, config: SessionConfig): HostSessionHandle;
   destroySession(agentId: string): void;
   restoreSession(agentId: string, state: SessionState): HostSessionHandle;
+  // The commands an agent left running, after a restart: their ends.
+  restoreTasks?(): void;
+  stopTasks?(workspaceId: string): void;
+  // Commands the agent's `run` left running.
+  runningTasks?(agentId: string): number;
+  close?(): void;
 }
+
+type AnySession =
+  ClaudeSession | CodexSession | CursorSession | AgySession | DshSession | CodebuddySession;
 
 export class LocalHost implements Host {
   readonly id: string;
   readonly label: string;
   readonly type = "local" as const;
   readonly connected = true;
-  private sessions = new Map<
-    string,
-    ClaudeSession | CodexSession | CursorSession | AgySession | DshSession | CodebuddySession
-  >();
+  private sessions = new Map<string, AnySession>();
+  private runner: CommandRunner | null;
+  // Ends of commands for agents with no session yet (a start restores them).
+  private notices = new Map<string, Array<[string, string]>>();
 
-  constructor(id: string, label: string) {
+  constructor(id: string, label: string, opts?: { tasksDir?: string }) {
     this.id = id;
     this.label = label;
+    this.runner = opts?.tasksDir
+      ? new CommandRunner(opts.tasksDir, (task, text) => this.notice(task.agentId, task.id, text))
+      : null;
+  }
+
+  private notice(agentId: string, name: string, text: string): void {
+    const s = this.sessions.get(agentId);
+    if (s) s.emit("taskEnd", name, text);
+    else this.notices.set(agentId, [...(this.notices.get(agentId) ?? []), [name, text]]);
+  }
+
+  // Each agent's own `run` beside the panel's tools; the ends of its
+  // commands come out of the session as "taskEnd".
+  private adopt(agentId: string, session: AnySession): AnySession {
+    this.sessions.set(agentId, session);
+    const set = session.setPanelTools.bind(session);
+    const runner = this.runner;
+    (session as HostSessionHandle).setPanelTools = (tools, run) => {
+      const own =
+        run && runner
+          ? {
+              instructions: RUN_INSTRUCTIONS,
+              tools: taskTools(runner.handlers(run.workspaceId, agentId, run.cwd)),
+            }
+          : null;
+      set(
+        own && tools
+          ? {
+              instructions: `${tools.instructions}\n\n${own.instructions}`,
+              tools: [...tools.tools, ...own.tools],
+            }
+          : (own ?? tools),
+      );
+    };
+    const waiting = this.notices.get(agentId);
+    if (waiting) {
+      this.notices.delete(agentId);
+      setImmediate(() => {
+        for (const [name, text] of waiting) session.emit("taskEnd", name, text);
+      });
+    }
+    return session;
+  }
+
+  restoreTasks(): void {
+    this.runner?.restore();
+  }
+
+  stopTasks(workspaceId: string): void {
+    this.runner?.stopFor(workspaceId);
+  }
+
+  runningTasks(agentId: string): number {
+    return this.runner?.running(agentId) ?? 0;
+  }
+
+  close(): void {
+    this.runner?.close();
   }
 
   getInfo(): HostInfo {
@@ -106,8 +183,7 @@ export class LocalHost implements Host {
               : config.backend === "codebuddy"
                 ? new CodebuddySession(config)
                 : new ClaudeSession(config);
-    this.sessions.set(agentId, session);
-    return session;
+    return this.adopt(agentId, session);
   }
 
   destroySession(agentId: string): void {
@@ -116,6 +192,8 @@ export class LocalHost implements Host {
       s.abort();
       this.sessions.delete(agentId);
     }
+    this.runner?.stopAgent(agentId);
+    this.notices.delete(agentId);
   }
 
   restoreSession(agentId: string, state: SessionState): HostSessionHandle {
@@ -131,8 +209,7 @@ export class LocalHost implements Host {
               : state.config.backend === "codebuddy"
                 ? CodebuddySession.fromState(state)
                 : ClaudeSession.fromState(state);
-    this.sessions.set(agentId, session);
-    return session;
+    return this.adopt(agentId, session);
   }
 }
 

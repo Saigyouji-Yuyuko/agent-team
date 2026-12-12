@@ -74,6 +74,11 @@ export class ShellTask {
     return !this.done;
   }
 
+  // Its process group's id.
+  get pid(): number | undefined {
+    return this.child?.pid;
+  }
+
   // The whole group: what the command started in the background too.
   stop(): void {
     if (this.done) return;

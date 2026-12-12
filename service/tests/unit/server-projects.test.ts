@@ -374,7 +374,12 @@ describe("server restart with projects", () => {
         "search_history",
         "read_entry",
         "query_history",
+        // Its own, beside the project's.
+        "run",
+        "task_output",
+        "task_stop",
       ]);
+      expect(launches[1].panel?.instructions).toContain("`run` tool");
       await until(
         () => frames.some((f) => f.type === "new_message" && f.workspaceId === "ws-w"),
         "delivered frame",

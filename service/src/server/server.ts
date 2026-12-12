@@ -210,7 +210,11 @@ export class Server {
   private initHosts(): HostRegistry {
     const registry = new HostRegistry();
     for (const [id, cfg] of Object.entries(this.config.hosts)) {
-      registry.register(new LocalHost(id, cfg.label));
+      registry.register(
+        new LocalHost(id, cfg.label, {
+          tasksDir: path.join(this.baseDir, ".agent-team", "tasks"),
+        }),
+      );
     }
     console.log(
       `Hosts: ${registry
@@ -809,6 +813,7 @@ export class Server {
     this.persistTimers.delete(workspaceId);
     this.workspaces.delete(workspaceId);
     deleteWorkspaceState(this.baseDir, workspaceId);
+    (this.hostRegistry.get(ws.hostId) ?? this.hostRegistry.getDefault())?.stopTasks?.(workspaceId);
     this.history.changed();
     this.persistIndex();
     this.broadcastUI({ type: "workspace_deleted", workspaceId });
@@ -874,8 +879,7 @@ export class Server {
       },
       account,
     );
-    const tools = this.projects.toolsFor(workspace);
-    if (tools) workspace.agents.get(agent.id)?.session.setPanelTools?.(tools);
+    workspace.setPanelTools(this.projects.toolsFor(workspace), agent.id);
     this.persistWorkspaceNow(workspace.id);
     // With its runtime state (effort, the levels it takes), as agent_updated sends it.
     const entry = workspace.agents.get(agent.id);
@@ -1205,8 +1209,7 @@ systemctl --user restart agent-team-server
       this.workspaces.set(workspace.id, workspace);
       // Turns the stop cut short are written (and searchable) right away.
       if (workspace.hasChanges()) this.persistWorkspaceNow(workspace.id);
-      const tools = this.projects.toolsFor(workspace);
-      if (tools) for (const a of workspace.agents.values()) a.session.setPanelTools?.(tools);
+      workspace.setPanelTools(this.projects.toolsFor(workspace));
     }
     // Turns the restart cut off, which carry on (a worker's on its lead's
     // word, by the project manager); messages still queued when the server
@@ -1239,6 +1242,10 @@ systemctl --user restart agent-team-server
         else workspace.pauseAgent(agentId, until, false, "start");
       }
     }
+
+    // What became of the commands left running: after the carry-ons took
+    // their slots, so a cut turn goes on before the ends it waited for.
+    for (const h of this.hostRegistry.getAll()) h.restoreTasks?.();
 
     try {
       this.projects.adoptAll();
@@ -1483,6 +1490,11 @@ systemctl --user restart agent-team-server
 
   private makeCallbacks(): WorkspaceCallbacks {
     return {
+      startSlot: () => this.projects.takeStartSlot(),
+      loadMessages: (wsId) => {
+        const w = this.workspaces.get(wsId);
+        return !!w && this.ensureLoaded(w);
+      },
       onNewMessage: (wsId, msg) => {
         this.journal(wsId);
         this.broadcastUI({ type: "new_message", workspaceId: wsId, message: msg });
@@ -1577,6 +1589,7 @@ systemctl --user restart agent-team-server
       }
     }
     this.persistAll();
+    for (const h of this.hostRegistry.getAll()) h.close?.();
     void this.history.close();
     closeHistory(this.baseDir);
     this.wss.close();

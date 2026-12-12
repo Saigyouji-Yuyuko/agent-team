@@ -408,6 +408,35 @@ describe("Workspace after a restart", () => {
     archived.ws.dispose();
   });
 
+  it("tells the ends of commands cut off with the turn in the carry-on itself", async () => {
+    const { state, id } = await cutOff();
+    const { ws, session } = restart(state);
+    expect(ws.takeCut(id)).toBe(true);
+    ws.pauseAgent(id, Date.now() + 60_000, false, "start");
+    session(id).emit("taskEnd", "r1-x", "[Command r1-x was cut off]");
+    await tick();
+    expect(session(id).sent).toEqual([]);
+    ws.endPause(id);
+    expect(session(id).sent).toEqual([`${PROMPT}\n\n[Command r1-x was cut off]`]);
+    ws.dispose();
+  });
+
+  it("takes the waiting ends of commands along in the project manager's carry-on too", async () => {
+    const { state, id } = await cutOff();
+    const { ws, session } = restart(state);
+    // The manager owes this worker's carry-on: its word comes as a message.
+    ws.dropCut(id);
+    ws.pauseAgent(id, Date.now() + 60_000, false, "start");
+    session(id).emit("taskEnd", "r1-x", "[Command r1-x was cut off]");
+    const panel = { workspaceId: "ws-lead", name: "Lead", role: "panel" as const };
+    expect(ws.deliver(CARRY_ON, panel, PROMPT)).toBe("queued");
+    await tick();
+    expect(session(id).sent).toEqual([]);
+    ws.endPause(id);
+    expect(session(id).sent).toEqual([`${PROMPT}\n\n[Command r1-x was cut off]`]);
+    ws.dispose();
+  });
+
   it("carries the cut turn on before a message from another workspace that came ahead of its slot", async () => {
     const { state, id } = await cutOff();
     const { ws, session } = restart(state);

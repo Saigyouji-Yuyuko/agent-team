@@ -45,11 +45,13 @@ const ORIGIN_GLYPH: Record<MessageOrigin["role"], string> = {
   peer: "◆",
   worker: "◇",
   panel: "▣",
+  task: "▸",
 };
 
 export function originLabel(from: MessageOrigin): string {
   if (from.role === "lead") return "Lead";
   if (from.role === "panel") return `Panel · ${from.name}`;
+  if (from.role === "task") return `Command · ${from.name}`;
   return from.role === "peer" ? `${from.name} · lead` : from.name;
 }
 

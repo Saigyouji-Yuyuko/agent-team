@@ -12,6 +12,7 @@ import {
 } from "../session/claude";
 import { schedOf, type AgentSched, type JournalEvent } from "./journal";
 import { decide, type HoldKind, type ItemKind } from "./scheduler";
+import type { PanelToolset } from "../project/tools";
 import type { GitInfo, PrInfo } from "../repo/git";
 import { buildSegment, type ConversationSegment } from "./segment";
 import { HostSessionHandle, HostRegistry } from "../session/host";
@@ -153,7 +154,8 @@ export interface ProjectLink {
 export interface MessageOrigin {
   workspaceId: string;
   name: string;
-  role: "lead" | "worker" | "peer" | "panel";
+  // "task": the end of a command the panel ran for the agent (`run`).
+  role: "lead" | "worker" | "peer" | "panel" | "task";
   // The sender's project, for a peer.
   projectId?: string;
 }
@@ -162,7 +164,14 @@ export interface MessageOrigin {
 export function originLabel(from: MessageOrigin): string {
   if (from.role === "lead") return "Lead";
   if (from.role === "panel") return `Panel · ${from.name}`;
+  if (from.role === "task") return `Command · ${from.name}`;
   return from.role === "peer" ? `${from.name} · lead` : from.name;
+}
+
+// A message another session sent: the project's machinery waits on its
+// answer. A command's end is not one.
+export function fromSession(from: MessageOrigin | undefined): boolean {
+  return !!from && from.role !== "task";
 }
 
 export interface WorkspaceInfo {
@@ -262,6 +271,11 @@ export interface TurnInput {
 }
 
 export interface WorkspaceCallbacks {
+  // The wait before a start nobody asked for (a command's end waking an
+  // idle agent): starts are spaced across the server.
+  startSlot?: () => number;
+  // Brings an unloaded (archived) history back; false when it cannot be read.
+  loadMessages?: (wsId: string) => boolean;
   onNewMessage: (wsId: string, msg: Message) => void;
   onStreamEvent: (wsId: string, msg: Message, event: StreamEvent) => void;
   onMessageDone: (
@@ -392,6 +406,9 @@ export class Workspace {
   private hostRegistry: HostRegistry;
   private disposed = false;
   private stopping = false;
+  // The panel's tools for every agent here (a project's); each agent's
+  // own `run` comes from its host.
+  private panelTools: PanelToolset | null = null;
   // Messages changed since the history was last saved; new and dropped
   // ones are found without it (HistoryDb.save).
   private changed = new Set<string>();
@@ -979,6 +996,7 @@ export class Workspace {
       if (entry) this.cb?.onAgentUpdated?.(this.id, this.agentInfo(entry), true);
     });
     session.on("wakeDue", () => this.dequeueNext(agentId));
+    session.on("taskEnd", (name: string, text: string) => this.notifyTask(agentId, name, text));
     session.on("runState", (state: RunState) => {
       const entry = this.agents.get(agentId);
       if (entry) entry.runState = state;
@@ -1047,6 +1065,17 @@ export class Workspace {
     if (host) host.destroySession(agentId);
     else entry.session.abort();
     entry.session.removeAllListeners();
+  }
+
+  setPanelTools(tools: PanelToolset | null, agentId?: string): void {
+    this.panelTools = tools;
+    for (const a of this.agents.values()) {
+      if (agentId && a.info.id !== agentId) continue;
+      // agy runs its own commands.
+      const run =
+        backendForModel(a.info.model) === "agy" ? null : { workspaceId: this.id, cwd: this.cwd };
+      a.session.setPanelTools?.(tools, run);
+    }
   }
 
   // The workspace is being deleted: stop every session and let the host
@@ -1460,7 +1489,7 @@ export class Workspace {
     // is retried by carrying on, not by sending one of them again.
     if (!entry.retryPending) entry.lastPrompt = undefined;
     entry.input = { id: msg.id, replies: [] };
-    if (msg.from) entry.delivered = entry.input;
+    if (fromSession(msg.from)) entry.delivered = entry.input;
     entry.currentMsg = this.makeAgentMsg(agentId);
     entry.input.replies.push(entry.currentMsg.id);
     this.pushMessage(entry.currentMsg);
@@ -1498,8 +1527,11 @@ export class Workspace {
     // A turn a restart cut off carries on first: the message would take
     // its place, and the agent never hear of it. Not when the message is
     // that word itself (the project manager's, to a worker): it is the
-    // carry-on.
-    if (text === CARRY_ON) agent.cut = false;
+    // carry-on, and takes the waiting ends of commands along.
+    if (text === CARRY_ON) {
+      agent.cut = false;
+      prompt = [prompt, ...this.takeTaskEnds(agent.info.id)].join("\n\n");
+    }
     const cut = !!agent.cut && !this.isArchived;
     const paused = this.held(agent);
     const waiting = this.messages.some(
@@ -1532,6 +1564,47 @@ export class Workspace {
     return "steered";
   }
 
+  // The end of a command the panel ran for the agent: it reaches the
+  // running turn if that takes one, else a turn of its own after what the
+  // agent was sent (ends that wait together go as one).
+  // One that would start an idle agent waits for a start slot: many ends
+  // at once (a restart's) start no burst of sessions.
+  notifyTask(agentId: string, name: string, prompt: string): void {
+    const agent = this.agents.get(agentId);
+    if (!agent || this.disposed) return;
+    // An archived workspace's history comes back first: the end is kept.
+    if (!this.messagesLoaded && !this.cb?.loadMessages?.(this.id)) {
+      console.error(`[tasks] ${this.id}: history not readable; the end of ${name} is not kept`);
+      return;
+    }
+    // Told already: a restart replayed it after the message was saved.
+    if (
+      this.messages.some((m) => m.from?.role === "task" && m.from.name === name && m.to === agentId)
+    ) {
+      return;
+    }
+    const from: MessageOrigin = { workspaceId: this.id, name, role: "task" };
+    const steering = this.steerable(agent);
+    const msg: Message = {
+      id: genId("msg"),
+      kind: "user",
+      agentId: null,
+      content: prompt,
+      timestamp: Date.now(),
+      status: "queued",
+      from,
+      to: agentId,
+      queuedFor: agentId,
+      queuedPrompt: prompt,
+      ...(steering && { steering: true }),
+    };
+    this.pushMessage(msg);
+    if (steering) return void this.steer(agent, msg);
+    const slot = agent.session.isRunning || this.held(agent) ? 0 : (this.cb?.startSlot?.() ?? 0);
+    if (slot > 0) this.pauseAgent(agentId, Date.now() + slot, false, "start");
+    else this.dequeueNext(agentId);
+  }
+
   // `banner` opens the reply of a turn no message of the user's started.
   private async dispatchPrompt(
     agent: AgentEntry,
@@ -1543,7 +1616,7 @@ export class Workspace {
     agent.cut = false;
     if (input) {
       agent.input = { id: input.id, replies: [] };
-      if (input.from) agent.delivered = agent.input;
+      if (fromSession(input.from)) agent.delivered = agent.input;
     }
     this.cb?.onAgentBusy?.(this.id, agent.info.id);
 
@@ -1601,6 +1674,8 @@ export class Workspace {
   // timer for its end.
   dequeueNext(agentId: string): void {
     if (this.stopping) return this.clearTimers();
+    // Archived, it starts nothing: what came waits for it to be back.
+    if (this.isArchived) return;
     for (let step = 0; step < 8; step++) {
       const entry = this.agents.get(agentId);
       if (this.disposed || !entry || !this.messagesLoaded) return;
@@ -1686,6 +1761,23 @@ export class Workspace {
     }
   }
 
+  // Ends of commands that wait for the agent (cut off with its turn): they
+  // go along with the carry-on, one turn.
+  private takeTaskEnds(agentId: string): string[] {
+    const ends = this.messages.filter(
+      (m) =>
+        m.status === "queued" && m.queuedFor === agentId && !m.steering && itemKind(m) === "task",
+    );
+    const told = ends.map((m) => m.queuedPrompt ?? m.content);
+    for (const m of ends) {
+      m.status = "done";
+      delete m.queuedFor;
+      delete m.queuedPrompt;
+      this.finished(m.id, "done", m.content);
+    }
+    return told;
+  }
+
   // After a restart: whether the agent is to be told to carry on the turn
   // it cut off (carryOn, once its start slot comes); a cut that is not is
   // settled here. Not one cut off again within CARRY_AGAIN_MS of being
@@ -1732,7 +1824,10 @@ export class Workspace {
     this.pushSystemMessage(
       `↻ **${entry.info.name}** was told to carry on where the server restart cut it off.`,
     );
-    void this.dispatchPrompt(entry, `[From the panel] ${CARRY_ON}`);
+    void this.dispatchPrompt(
+      entry,
+      [`[From the panel] ${CARRY_ON}`, ...this.takeTaskEnds(agentId)].join("\n\n"),
+    );
     return true;
   }
 
@@ -2253,7 +2348,7 @@ export class Workspace {
 }
 
 function itemKind(m: Message): ItemKind {
-  return !m.from ? "user" : "session";
+  return !m.from ? "user" : m.from.role === "task" ? "task" : "session";
 }
 
 // The model answered in the reply: text, thinking or a tool call, not just
