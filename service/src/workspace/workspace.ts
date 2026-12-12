@@ -249,6 +249,8 @@ export interface AgentEntry {
   cut?: boolean;
   // When it was last told so, and on which message's turn.
   carried?: { at: number; input?: string };
+  // The cut was its own process crashing, not a restart.
+  crashed?: boolean;
 }
 
 // What the panel tells an agent whose turn a restart cut off.
@@ -997,6 +999,7 @@ export class Workspace {
     });
     session.on("wakeDue", () => this.dequeueNext(agentId));
     session.on("taskEnd", (name: string, text: string) => this.notifyTask(agentId, name, text));
+    session.on("lost", () => this.sessionLost(agentId));
     session.on("runState", (state: RunState) => {
       const entry = this.agents.get(agentId);
       if (entry) entry.runState = state;
@@ -1076,6 +1079,13 @@ export class Workspace {
         backendForModel(a.info.model) === "agy" ? null : { workspaceId: this.id, cwd: this.cwd };
       a.session.setPanelTools?.(tools, run);
     }
+  }
+
+  // The server goes down and its sessions go on (in the host process):
+  // nothing more starts here, nothing is cut.
+  freeze(): void {
+    this.stopping = true;
+    this.clearTimers();
   }
 
   // The workspace is being deleted: stop every session and let the host
@@ -1822,8 +1832,11 @@ export class Workspace {
     entry.carried = { at: Date.now(), ...(entry.input && { input: entry.input.id }) };
     if (entry.input) delete entry.input.stopped;
     this.pushSystemMessage(
-      `↻ **${entry.info.name}** was told to carry on where the server restart cut it off.`,
+      entry.crashed
+        ? `↻ **${entry.info.name}** was told to carry on in a new process.`
+        : `↻ **${entry.info.name}** was told to carry on where the server restart cut it off.`,
     );
+    entry.crashed = false;
     void this.dispatchPrompt(
       entry,
       [`[From the panel] ${CARRY_ON}`, ...this.takeTaskEnds(agentId)].join("\n\n"),
@@ -2014,6 +2027,23 @@ export class Workspace {
   }
 
   // A turn, background task or wake-up that a stop would cut short.
+  // Its session's process ended unasked (a crash; no other agent's did):
+  // what it was doing is cut off and carries on in a new one, as after a
+  // restart, but not round and round (takeCut).
+  private sessionLost(agentId: string): void {
+    const entry = this.agents.get(agentId);
+    if (!entry || this.disposed || this.stopping) return;
+    const busy = this.hasWork(entry);
+    entry.runState = "idle";
+    this.pushSystemMessage(`⚠ **${entry.info.name}**'s session process ended unexpectedly.`);
+    this.finalizeAbort(entry, busy, "restart");
+    entry.crashed = entry.cut;
+    if (entry.cut) this.takeCut(agentId);
+    // Many at once (an out-of-memory kill) start no burst of sessions.
+    const slot = entry.cut ? (this.cb?.startSlot?.() ?? 0) : 0;
+    if (slot > 0) this.pauseAgent(agentId, Date.now() + slot, false, "start");
+  }
+
   private hasWork(entry: AgentEntry): boolean {
     return entry.currentMsg?.status === "streaming" || this.agentState(entry) !== "idle";
   }
@@ -2259,8 +2289,21 @@ export class Workspace {
     // write an empty one over it.
     ws.messagesLoaded = state.messages !== undefined;
     const host = hostRegistry.get(hostId) ?? hostRegistry.getDefault()!;
+    // Their sessions went on without the server: what they were saying,
+    // they still say.
+    const live = host.liveAgents ?? new Set<string>();
+    const going = new Map<string, Message>();
+    for (const m of state.messages ?? []) {
+      if (m.status === "streaming" && m.agentId && live.has(m.agentId)) going.set(m.agentId, m);
+    }
     const cut = new Set<string>();
     ws.messages = (state.messages ?? []).map((m) => {
+      if (m.agentId && going.get(m.agentId) === m) {
+        const msg = { ...m };
+        if (msg.events) normalizeEvents(msg.events);
+        going.set(m.agentId, msg);
+        return msg;
+      }
       const msg = {
         ...m,
         kind: m.kind ?? (m.agentId === null ? "user" : "agent"),
@@ -2290,6 +2333,7 @@ export class Workspace {
     );
 
     for (const agentState of state.agents) {
+      const on = live.has(agentState.id);
       const session = host.restoreSession(agentState.id, agentState.session);
       const handler = ws.attachSession(agentState.id, session);
       ws.agents.set(agentState.id, {
@@ -2304,7 +2348,7 @@ export class Workspace {
         },
         session,
         handler,
-        currentMsg: null,
+        currentMsg: going.get(agentState.id) ?? null,
         pausedUntil: agentState.hold?.until ?? agentState.pausedUntil,
         lastPrompt: agentState.lastPrompt,
         retryPending: agentState.hold
@@ -2316,13 +2360,14 @@ export class Workspace {
         // went down unsaved.
         cut:
           ws.archivedAt === null &&
+          !on &&
           (!!agentState.cut ||
             ws.messages.some((m) => cut.has(m.id) && m.agentId === agentState.id)),
       });
       if (agentState.delivered) {
         const { since, waiting, ...delivered } = agentState.delivered;
         const last = delivered.replies[delivered.replies.length - 1];
-        if (delivered.stopped !== "user" && (waiting || cut.has(last))) {
+        if (!on && delivered.stopped !== "user" && (waiting || cut.has(last))) {
           delivered.stopped = "restart";
         }
         const entry = ws.agents.get(agentState.id)!;
@@ -2332,7 +2377,7 @@ export class Workspace {
       if (agentState.input) {
         const { waiting, ...input } = agentState.input;
         const last = input.replies[input.replies.length - 1];
-        if (input.stopped !== "user" && (waiting || cut.has(last))) {
+        if (!on && input.stopped !== "user" && (waiting || cut.has(last))) {
           input.stopped = "restart";
         }
         ws.agents.get(agentState.id)!.input = input;

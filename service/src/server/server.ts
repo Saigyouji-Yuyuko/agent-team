@@ -46,6 +46,7 @@ import {
 } from "../config/presets";
 import { CommandInfo, StreamEvent, readClaudeModels } from "../session/claude";
 import { readCodexModels } from "../session/codex";
+import type { WorkerHost } from "../session/remote";
 import { HostRegistry, LocalHost } from "../session/host";
 import { describeExecutables, setExecutables } from "../session/executables";
 import { shippedCodex } from "../session/codex-rpc";
@@ -105,6 +106,8 @@ export class Server {
     null;
   private defaultAccount: string | null = null;
   private lastAccountSwitchAt = 0;
+  // The agents' sessions in a process of their own, when there is one.
+  private remote: WorkerHost | null;
   private archiveTimer: ReturnType<typeof setInterval> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   // Clients that answered the last protocol-level ping. Mobile browsers drop
@@ -119,13 +122,15 @@ export class Server {
   private projects: ProjectManager;
   private history: HistoryService;
 
-  constructor(port: number, baseDir: string, webDir: string) {
+  constructor(port: number, baseDir: string, webDir: string, remote?: WorkerHost) {
+    this.remote = remote ?? null;
     this.baseDir = baseDir;
     this.history = new HistoryService(historyIndexFile(baseDir), historyFile(baseDir));
     this.uploadsDir = path.join(baseDir, "uploads");
     if (!fs.existsSync(this.uploadsDir)) fs.mkdirSync(this.uploadsDir, { recursive: true });
     this.config = loadConfig(baseDir);
     setExecutables(this.config.executables);
+    this.remote?.setExecutables(this.config.executables);
     this.findCursor();
     const settings = loadSettings(baseDir);
     this.defaultAccount = settings.defaultAccount ?? null;
@@ -182,6 +187,9 @@ export class Server {
     this.heartbeatTimer = setInterval(() => this.sweepDeadClients(), HEARTBEAT_INTERVAL_MS);
 
     this.restoreState();
+    // The tool calls that waited for a server run now.
+    this.remote?.reapUnclaimed();
+    this.remote?.ready();
     // The search index catches up with the history in the background.
     this.history.changed();
     this.statusTimer = setInterval(() => this.broadcastSystemStatus(), 3000);
@@ -209,12 +217,15 @@ export class Server {
 
   private initHosts(): HostRegistry {
     const registry = new HostRegistry();
-    for (const [id, cfg] of Object.entries(this.config.hosts)) {
-      registry.register(
-        new LocalHost(id, cfg.label, {
-          tasksDir: path.join(this.baseDir, ".agent-team", "tasks"),
-        }),
-      );
+    if (this.remote) registry.register(this.remote);
+    else {
+      for (const [id, cfg] of Object.entries(this.config.hosts)) {
+        registry.register(
+          new LocalHost(id, cfg.label, {
+            tasksDir: path.join(this.baseDir, ".agent-team", "tasks"),
+          }),
+        );
+      }
     }
     console.log(
       `Hosts: ${registry
@@ -964,6 +975,7 @@ export class Server {
         return;
       }
       setExecutables(this.config.executables);
+      this.remote?.setExecutables(this.config.executables);
       this.findCursor();
       if (this.defaultAccount && !this.config.accounts[this.defaultAccount]) {
         this.defaultAccount = null;
@@ -1165,6 +1177,8 @@ systemctl --user restart agent-team-server
       if (saveWorkspace(this.baseDir, ws.getState(), all ? "all" : changed)) {
         this.history.changed();
       }
+      // The marks went with the messages: only then has the state all.
+      if (ws.messagesLoaded) for (const a of ws.agents.values()) a.session.acked?.();
     } catch (e) {
       ws.touch(changed);
       throw e;
@@ -1243,9 +1257,10 @@ systemctl --user restart agent-team-server
       }
     }
 
-    // What became of the commands left running: after the carry-ons took
-    // their slots, so a cut turn goes on before the ends it waited for.
-    for (const h of this.hostRegistry.getAll()) h.restoreTasks?.();
+    // What became of the commands left running (each session's process does
+    // this itself): after the carry-ons took their slots, so a cut turn goes
+    // on before the ends it waited for.
+    if (!this.remote) for (const h of this.hostRegistry.getAll()) h.restoreTasks?.();
 
     try {
       this.projects.adoptAll();
@@ -1580,16 +1595,19 @@ systemctl --user restart agent-team-server
     if (this.quotaTimer) clearInterval(this.quotaTimer);
     if (this.modelsTimer) clearInterval(this.modelsTimer);
     this.modelsOff();
-    // Turns cut short are saved as such.
+    // Turns cut short are saved as such; with the sessions in their own
+    // process they go on, and the next start takes them up.
     for (const ws of this.workspaces.values()) {
       try {
-        ws.abortAll("restart");
+        if (this.remote) ws.freeze();
+        else ws.abortAll("restart");
       } catch (e) {
         console.error(`[close] ${ws.id}:`, e);
       }
     }
     this.persistAll();
-    for (const h of this.hostRegistry.getAll()) h.close?.();
+    if (this.remote) this.remote.close();
+    else for (const h of this.hostRegistry.getAll()) h.close?.();
     void this.history.close();
     closeHistory(this.baseDir);
     this.wss.close();

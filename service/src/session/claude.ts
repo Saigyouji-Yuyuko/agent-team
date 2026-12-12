@@ -199,6 +199,10 @@ export interface SessionState {
   sessionId: string | null;
   config: SessionConfig;
   usage: UsageStats;
+  // Held in the host process: the last of its events the saved state holds,
+  // and which host process numbered them (a new one counts from 0 again).
+  hostSeq?: number;
+  hostInstance?: string;
 }
 
 // AskUserQuestion needs an answer round-trip the panel does not implement;
@@ -678,15 +682,20 @@ export class ClaudeSession extends EventEmitter {
     return !!w && !this.isRunning && !this.wakeHeld() && Date.now() >= w.at;
   }
 
-  takeWake(): { prompt: string; reason: string } | null {
+  peekWake(): { prompt: string; reason: string } | null {
     const wake = this.scheduled;
     if (!wake) return null;
-    this.setScheduled(null);
     // An empty prompt, or the /loop sentinel only the CLI's own fire expands.
     const prompt = /^(<<autonomous-loop(-dynamic)?>>)?$/.test(wake.prompt)
       ? `Your scheduled wake-up is due${wake.reason ? `: ${wake.reason}` : "."}`
       : wake.prompt;
     return { prompt, reason: wake.reason };
+  }
+
+  takeWake(): { prompt: string; reason: string } | null {
+    const wake = this.peekWake();
+    if (wake) this.setScheduled(null);
+    return wake;
   }
 
   // Swap credentials/env for this session. The env is baked into the SDK

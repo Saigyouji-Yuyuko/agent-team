@@ -172,6 +172,23 @@ describe("the journal on disk", () => {
     ws.dispose();
   });
 
+  it("keeps how far the host's events are with the messages they wrote, not apart", () => {
+    const base = tmpBase();
+    const { ws } = makeWorkspace();
+    const state = ws.getState();
+    Object.assign(state.agents[0].session, { hostSeq: 42, hostInstance: "h1" });
+    saveWorkspace(base, state);
+    saveIndex(base, [ws.id]);
+    // The state file from before, as a stop between the two writes leaves it.
+    const meta = path.join(base, ".agent-team", "cache", "workspaces", `${ws.id}.json`);
+    const older = JSON.parse(fs.readFileSync(meta, "utf-8")) as WorkspaceState;
+    Object.assign(older.agents[0].session, { hostSeq: 7, hostInstance: "h1" });
+    fs.writeFileSync(meta, JSON.stringify(older));
+    const [loaded] = loadAll(base);
+    expect(loaded.agents[0].session).toMatchObject({ hostSeq: 42, hostInstance: "h1" });
+    ws.dispose();
+  });
+
   it("loads the saved state with the events after it, and a save drops the ones it holds", async () => {
     const base = tmpBase();
     const { ws } = makeWorkspace();

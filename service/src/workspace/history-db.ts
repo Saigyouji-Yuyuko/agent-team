@@ -38,6 +38,13 @@ export class HistoryDb {
         primary key (session, id)
       );
       create index if not exists messages_order on messages (session, seq);
+      create table if not exists marks (
+        session text not null,
+        agent text not null,
+        seq integer not null,
+        instance text not null,
+        primary key (session, agent)
+      );
       create table if not exists events (
         session text not null,
         seq integer not null,
@@ -63,7 +70,14 @@ export class HistoryDb {
   // Writes the messages in `changed` (every one, compared by content, for
   // "all"), the new ones, and drops the ones no longer listed. True when
   // anything was written.
-  save(session: string, messages: Message[], changed: ReadonlySet<string> | "all"): boolean {
+  // `marks`: how far each agent's host events are in these messages,
+  // written with them, never apart.
+  save(
+    session: string,
+    messages: Message[],
+    changed: ReadonlySet<string> | "all",
+    marks: Array<{ agent: string; seq: number; instance: string }> = [],
+  ): boolean {
     const written = this.writtenOf(session);
     let seq = this.nextSeq.get(session) ?? 0;
     const insert = this.db.prepare(
@@ -99,6 +113,10 @@ export class HistoryDb {
           wrote = true;
         }
       }
+      const mark = this.db.prepare(
+        "insert into marks (session, agent, seq, instance) values (?, ?, ?, ?) on conflict (session, agent) do update set seq = excluded.seq, instance = excluded.instance",
+      );
+      for (const m of marks) mark.run(session, m.agent, m.seq, m.instance);
       this.db.exec("commit");
     } catch (e) {
       // What is cached may no longer match the file; SQLite may have rolled
@@ -145,6 +163,13 @@ export class HistoryDb {
     return rows.map((r) => ({ seq: r.seq, ts: r.ts, event: JSON.parse(r.body) as JournalEvent }));
   }
 
+  marks(session: string): Map<string, { seq: number; instance: string }> {
+    const rows = this.db
+      .prepare("select agent, seq, instance from marks where session = ?")
+      .all(session) as Array<{ agent: string; seq: number; instance: string }>;
+    return new Map(rows.map((r) => [r.agent, { seq: r.seq, instance: r.instance }]));
+  }
+
   // The ones a saved state holds; `upTo` itself stays, so the positions
   // go on from it and never fall back under a saved state's.
   dropEvents(session: string, upTo: number): void {
@@ -153,6 +178,7 @@ export class HistoryDb {
 
   delete(session: string): void {
     this.db.prepare("delete from events where session = ?").run(session);
+    this.db.prepare("delete from marks where session = ?").run(session);
     this.db.prepare("delete from messages where session = ?").run(session);
     this.written.delete(session);
     this.nextSeq.delete(session);

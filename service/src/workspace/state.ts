@@ -95,7 +95,12 @@ export function saveWorkspace(
 ): boolean {
   const { messages, ...meta } = ws;
   const db = historyOf(baseDir);
-  const wrote = messages ? db.save(ws.id, messages, changed) : false;
+  const marks = ws.agents.flatMap((a) =>
+    a.session.hostSeq !== undefined && a.session.hostInstance
+      ? [{ agent: a.id, seq: a.session.hostSeq, instance: a.session.hostInstance }]
+      : [],
+  );
+  const wrote = messages ? db.save(ws.id, messages, changed, marks) : false;
   writeJson(metaPath(baseDir, ws.id), meta);
   // Without its history the state does not hold the message events.
   if (messages && ws.seq !== undefined) db.dropEvents(ws.id, ws.seq);
@@ -152,6 +157,12 @@ export function loadAll(baseDir: string): WorkspaceState[] {
     if (!ws.archivedAt) {
       try {
         ws.messages = loadWorkspaceMessages(baseDir, id);
+        // How far the host's events are in these messages, as saved with them.
+        const marks = historyOf(baseDir).marks(id);
+        for (const a of ws.agents) {
+          const m = marks.get(a.id);
+          if (m) Object.assign(a.session, { hostSeq: m.seq, hostInstance: m.instance });
+        }
       } catch (e) {
         // Left unloaded, so nothing saves an empty history over it.
         console.error(`[state] ${id}: history unreadable`, e);

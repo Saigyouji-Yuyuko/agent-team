@@ -1793,13 +1793,17 @@ export class AgySession extends EventEmitter {
     return !this.busy && this.notes.some((n) => n.wake);
   }
 
-  takeWake(): { prompt: string; reason: string; banner: string } | null {
+  peekWake(): { prompt: string; reason: string; banner: string } | null {
     if (!this.wakeDue) return null;
-    const notes = this.notes.splice(0);
-    this.waking = notes;
-    const banner = bannerOf(notes);
-    const prompt = notes.map((n) => endedText(n.id, n.command, n.end)).join("\n\n");
+    const banner = bannerOf(this.notes);
+    const prompt = this.notes.map((n) => endedText(n.id, n.command, n.end)).join("\n\n");
     return { prompt, reason: banner, banner };
+  }
+
+  takeWake(): { prompt: string; reason: string; banner: string } | null {
+    const wake = this.peekWake();
+    if (wake) this.waking = this.notes.splice(0);
+    return wake;
   }
 
   private panelToolNames(): Set<string> {

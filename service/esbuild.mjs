@@ -13,6 +13,8 @@ const build = {
   // The search index runs in a worker thread of its own (history-service.ts).
   entryPoints: {
     server: "src/index.ts",
+    // Each agent's session, in a process of its own (host/worker.ts).
+    worker: "src/host/worker.ts",
     "history-worker": "src/workspace/history-worker.ts",
   },
   outdir: "../dist",

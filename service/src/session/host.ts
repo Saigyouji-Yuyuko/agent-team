@@ -58,6 +58,13 @@ export interface HostSessionHandle extends EventEmitter {
   // `run`: the agent's own `run` beside the panel's tools (none for agy,
   // which has its own).
   setPanelTools?(tools: PanelToolset | null, run?: RunScope | null): void;
+  // What takeWake would hand over now, taking nothing.
+  peekWake?(): { prompt: string; reason: string; banner?: string } | null;
+  // It ran on while the panel's server was down (in the host process): its
+  // turn goes on, its events since the saved state follow.
+  readonly live?: boolean;
+  // Its state as just saved holds everything it said so far.
+  acked?(): void;
   stopTask?(taskId: string): Promise<void>;
   simulateRateLimit?(info: { rateLimitType?: string; resetsAt?: number }): void;
   setProviderEnv?(env: Record<string, string> | undefined): void;
@@ -82,6 +89,9 @@ export interface Host {
   createSession(agentId: string, config: SessionConfig): HostSessionHandle;
   destroySession(agentId: string): void;
   restoreSession(agentId: string, state: SessionState): HostSessionHandle;
+  // Agents whose sessions ran on while the panel's server was down (a host
+  // in another process): restored, they go on.
+  readonly liveAgents?: ReadonlySet<string>;
   // The commands an agent left running, after a restart: their ends.
   restoreTasks?(): void;
   stopTasks?(workspaceId: string): void;
