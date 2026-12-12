@@ -950,12 +950,29 @@ function systemAvatar(content: string): [string | null, string] {
   return m ? [m[1], m[2]] : [null, content];
 }
 
+export function segmentLabel(s: {
+  count: number;
+  omitted?: number;
+  start: number;
+  end: number;
+  authors: string[];
+}): string {
+  const at = (t: number) =>
+    new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const span = at(s.start) === at(s.end) ? at(s.start) : `${at(s.start)}–${at(s.end)}`;
+  const left = s.omitted ? ` · oldest ${s.omitted} left out` : "";
+  return `Conversation · ${s.count} message${s.count === 1 ? "" : "s"} (${s.authors.join(", ")}) · ${span}${left}`;
+}
+
 export const MessageItem = memo(function MessageItem({
   msg,
   agents,
   compact,
   highlight,
   onQuote,
+  onSegment,
+  inSegment,
+  onJump,
   onLoadSubagentEvents,
   onCancelSubagent,
   onCancelQueued,
@@ -968,6 +985,10 @@ export const MessageItem = memo(function MessageItem({
   highlight?: boolean;
   onOpenWorkspace?: (workspaceId: string) => void;
   onQuote?: (msg: Message) => void;
+  // extend: from the segment's other end to this message (shift-click).
+  onSegment?: (msg: Message, extend: boolean) => void;
+  inSegment?: boolean;
+  onJump?: (messageId: string) => void;
   onLoadSubagentEvents?: (messageId: string, taskId: string) => void;
   onCancelSubagent?: (agentId: string, taskId: string) => void;
   onCancelQueued?: (messageId: string) => void;
@@ -1100,19 +1121,32 @@ export const MessageItem = memo(function MessageItem({
     minute: "2-digit",
   });
 
-  const quoteButton =
-    !isUser && onQuote && segments.length > 0 ? (
-      <button className="btn-quote" title="Quote this message" onClick={() => onQuote(msg)}>
-        ↩
-      </button>
-    ) : null;
+  const quoteButton = (
+    <>
+      {onSegment && msg.content.trim() && (
+        <button
+          className="btn-segment"
+          title="Attach the conversation from here (shift-click: up to here)"
+          aria-label="Attach as a conversation segment"
+          onClick={(e) => onSegment(msg, e.shiftKey)}
+        >
+          ⧉
+        </button>
+      )}
+      {!isUser && onQuote && segments.length > 0 && (
+        <button className="btn-quote" title="Quote this message" onClick={() => onQuote(msg)}>
+          ↩
+        </button>
+      )}
+    </>
+  );
 
   return (
     <SessionLinkContext.Provider value={sessionLinks}>
       <TurnRunningContext.Provider value={streaming}>
         <div
           id={`msg-${msg.id}`}
-          className={`message${isUser ? " message-user" : " message-agent"}${compact ? " message-compact" : ""}${highlight ? " message-highlight" : ""}${msg.status === "queued" ? " message-queued" : ""}${msg.status === "error" ? " message-error" : ""}`}
+          className={`message${isUser ? " message-user" : " message-agent"}${compact ? " message-compact" : ""}${highlight ? " message-highlight" : ""}${inSegment ? " message-in-segment" : ""}${msg.status === "queued" ? " message-queued" : ""}${msg.status === "error" ? " message-error" : ""}`}
         >
           <div className="message-gutter">
             {compact ? null : from ? (
@@ -1189,6 +1223,16 @@ export const MessageItem = memo(function MessageItem({
             )}
             {!isUser && <MessageStatus msg={msg} />}
 
+            {msg.segment && (
+              <button
+                className="segment-ref"
+                title="Show the attached conversation"
+                onClick={() => onJump?.(msg.segment!.firstId)}
+              >
+                <span className="segment-ref-icon">⧉</span>
+                <span className="segment-ref-text">{segmentLabel(msg.segment)}</span>
+              </button>
+            )}
             {msg.forwardRef && (
               <div className="forward-ref">
                 <span className="forward-ref-icon">↩</span>

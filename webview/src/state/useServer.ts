@@ -134,6 +134,17 @@ export interface MessageImage {
   url: string;
 }
 
+export interface ConversationSegment {
+  workspaceId: string;
+  firstId: string;
+  lastId: string;
+  count: number;
+  omitted: number;
+  start: number;
+  end: number;
+  authors: string[];
+}
+
 export interface ForwardRef {
   messageId: string;
   fromAgent: string;
@@ -269,6 +280,9 @@ export interface Message {
   turnId?: string;
   images?: MessageImage[];
   forwardRef?: ForwardRef;
+  // A user's message: the agent it went to.
+  to?: string;
+  segment?: ConversationSegment;
   queuedFor?: string;
   // Handed to the agent's running turn (Codex steer): no taking it back.
   steering?: boolean;
@@ -1253,6 +1267,7 @@ export function useServer() {
         target?: string,
         images?: Array<{ name: string; url: string }>,
         quote?: { messageId: string; agentId: string | null; content: string },
+        segment?: { firstId: string; lastId: string },
       ): Promise<boolean> => {
         if (probeRef.current) await new Promise<void>((r) => probeWaitersRef.current.push(r));
         const sent = send({
@@ -1262,6 +1277,7 @@ export function useServer() {
           target,
           images,
           quote,
+          ...(segment && { segment }),
         });
         if (!sent) setLastError("Not connected: the message was not sent");
         return sent;

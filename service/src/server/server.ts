@@ -520,6 +520,11 @@ export class Server {
           : undefined;
         const quote = msg.quote as
           { messageId: string; agentId: string | null; content: string } | undefined;
+        const seg = msg.segment as { firstId?: unknown; lastId?: unknown } | undefined;
+        const segment =
+          seg && typeof seg.firstId === "string" && typeof seg.lastId === "string"
+            ? { firstId: seg.firstId, lastId: seg.lastId }
+            : undefined;
         const send = () =>
           this.sendMessage(
             msg.workspaceId as string,
@@ -527,6 +532,7 @@ export class Server {
             msg.target as string | undefined,
             images,
             quote,
+            segment,
           );
         // Sends keep their order even when one waits on an image download.
         const wsId = msg.workspaceId as string;
@@ -1025,6 +1031,7 @@ export class Server {
     target?: string,
     images?: Array<{ name: string; url: string; path: string }>,
     quote?: { messageId: string; agentId: string | null; content: string },
+    segment?: { firstId: string; lastId: string },
   ): Promise<void> {
     const workspace = this.workspaces.get(workspaceId);
     if (!workspace) {
@@ -1034,7 +1041,7 @@ export class Server {
     if (!this.unarchiveWorkspace(workspace)) return;
 
     try {
-      await workspace.sendMessage(content, target, images, quote);
+      await workspace.sendMessage(content, target, images, quote, segment);
     } catch (e) {
       this.broadcastUI({
         type: "error",

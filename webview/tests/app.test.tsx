@@ -474,6 +474,75 @@ describe("search jumps", () => {
   });
 });
 
+describe("a conversation segment", () => {
+  const said = (i: number, kind: "user" | "agent"): Message => ({
+    id: `s${i}`,
+    kind,
+    agentId: kind === "agent" ? "a1" : null,
+    content: `said ${i}`,
+    timestamp: 1000 + i * 60_000,
+    status: "done",
+  });
+  const chat = [said(1, "user"), said(2, "agent"), said(3, "user"), said(4, "agent")];
+  const segmentButton = (id: string) =>
+    document.querySelector(`#msg-${id} .btn-segment`) as HTMLElement;
+  const lit = () => [...document.querySelectorAll(".message-in-segment")].map((e) => e.id.slice(4));
+
+  it("attaches the conversation from a message to the latest, or between two, and sends it", async () => {
+    const sock = boot(chat);
+    fireEvent.click(segmentButton("s2"));
+    expect(lit()).toEqual(["s2", "s3", "s4"]);
+    expect(document.querySelector(".segment-bar")!.textContent).toMatch(
+      /Conversation · 3 messages \(Alice, You\)/,
+    );
+    fireEvent.click(segmentButton("s3"), { shiftKey: true });
+    expect(lit()).toEqual(["s2", "s3"]);
+    // Words of the user's own are not needed: the segment goes alone.
+    fireEvent.keyDown(composer(), { key: "Enter" });
+    await act(async () => {});
+    expect(sock.frames().filter((f) => f.type === "send_message")).toMatchObject([
+      { content: "", segment: { firstId: "s2", lastId: "s3" } },
+    ]);
+    expect(document.querySelector(".segment-bar")).toBeNull();
+    expect(lit()).toEqual([]);
+  });
+
+  it("lets the attachment go, or drops it on leaving the conversation", () => {
+    boot(chat, { others: ["w2"] });
+    fireEvent.click(segmentButton("s1"));
+    fireEvent.click(document.querySelector('[aria-label="Remove the attached conversation"]')!);
+    expect(document.querySelector(".segment-bar")).toBeNull();
+    fireEvent.click(segmentButton("s1"));
+    selectWorkspace("w2");
+    selectWorkspace("w");
+    frame();
+    expect(document.querySelector(".segment-bar")).toBeNull();
+  });
+
+  it("shows what a sent message carried, and leads back to it", () => {
+    const sent: Message = {
+      ...said(5, "user"),
+      content: "look",
+      segment: {
+        workspaceId: "w1",
+        firstId: "s2",
+        lastId: "s3",
+        count: 2,
+        omitted: 0,
+        start: 1000 + 2 * 60_000,
+        end: 1000 + 3 * 60_000,
+        authors: ["Alice", "用户"],
+      },
+    };
+    boot([...chat, sent]);
+    const card = document.querySelector(`#msg-s5 .segment-ref`)!;
+    expect(card.textContent).toMatch(/Conversation · 2 messages \(Alice, 用户\)/);
+    fireEvent.click(card);
+    frame();
+    expect(document.querySelector("#msg-s2")!.className).toContain("message-highlight");
+  });
+});
+
 describe("agent avatars", () => {
   it("shows the quoted agent's avatar as an image, not its file path", () => {
     boot([settled(1)], { agents: [{ ...AGENT, avatar: "avatars/Alice.jpg" }] });

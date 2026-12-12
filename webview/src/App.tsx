@@ -23,7 +23,13 @@ import { installMacTextKeys } from "./chat/textKeys";
 import { isImeKeyEvent } from "./chat/ime";
 import { AgentAvatar } from "./workspace/avatar";
 import { formatRelative, shortModel } from "./format";
-import { MessageItem, MessageBoundary, originLabel, SessionLinkContext } from "./chat/messages";
+import {
+  MessageItem,
+  MessageBoundary,
+  originLabel,
+  segmentLabel,
+  SessionLinkContext,
+} from "./chat/messages";
 import { AddAgentDialog, CreateWorkspaceDialog, ConfirmDialog } from "./workspace/dialogs";
 import { Sidebar } from "./sidebar/Sidebar";
 import { GitBar } from "./workspace/GitBar";
@@ -394,6 +400,23 @@ export function App() {
     setQuotedMsg({ id: msg.id, agentId: msg.agentId, content: msg.content, from: msg.from });
   }, []);
 
+  // A stretch of this conversation attached to the next message: from a
+  // message to the latest, or between two (shift-click sets the other end).
+  const [segment, setSegment] = useState<{
+    wsId: string;
+    firstId: string;
+    lastId: string;
+  } | null>(null);
+  const handleSegment = useCallback((msg: Message, extend: boolean) => {
+    const ws = activeWsRef.current;
+    if (!ws) return;
+    setSegment((prev) =>
+      extend && prev?.wsId === ws.id
+        ? { ...prev, lastId: msg.id }
+        : { wsId: ws.id, firstId: msg.id, lastId: ws.messages.at(-1)?.id ?? msg.id },
+    );
+  }, []);
+
   const [searchQuery, setSearchQuery] = useState("");
   const [highlightMsgId, setHighlightMsgId] = useState<string | null>(null);
   const prevRunningRef = useRef<Record<string, boolean>>({});
@@ -630,6 +653,34 @@ export function App() {
     [agentsLook],
   );
 
+  // The attached segment as the active conversation holds it: its
+  // messages (lit in the list) and what the card says of them.
+  const segmentView = useMemo(() => {
+    if (!activeWs || segment?.wsId !== activeWs.id) return null;
+    const msgs = activeWs.messages;
+    let a = msgs.findIndex((m) => m.id === segment.firstId);
+    let b = msgs.findIndex((m) => m.id === segment.lastId);
+    if (a < 0 || b < 0) return null;
+    if (a > b) [a, b] = [b, a];
+    const words = msgs
+      .slice(a, b + 1)
+      .filter((m) => (m.kind === "user" || m.kind === "agent") && m.content.trim());
+    if (!words.length) return null;
+    const who = (m: Message) =>
+      m.kind === "agent"
+        ? (activeWs.agents.find((x) => x.id === m.agentId)?.name ?? "agent")
+        : m.from
+          ? originLabel(m.from)
+          : "You";
+    return {
+      ids: new Set(msgs.slice(a, b + 1).map((m) => m.id)),
+      count: words.length,
+      start: words[0].timestamp,
+      end: words[words.length - 1].timestamp,
+      authors: [...new Set(words.map(who))],
+    };
+  }, [activeWs, segment]);
+
   const onSelectWorkspace = useCallback((id: string) => {
     setActiveWsId(id);
     setSidebarOpen(false);
@@ -815,6 +866,16 @@ export function App() {
     setSearchQuery("");
     setPendingJump({ wsId, msgId, pages: 0 });
   }, []);
+  const jumpInActive = useCallback(
+    (msgId: string) => {
+      const ws = activeWsRef.current;
+      if (ws) jumpToMessage(ws.id, msgId);
+    },
+    [jumpToMessage],
+  );
+  useEffect(() => {
+    setSegment((s) => (s && s.wsId !== activeWsId ? null : s));
+  }, [activeWsId]);
 
   useEffect(() => {
     if (activeWsId) {
@@ -1184,7 +1245,8 @@ export function App() {
   const handleSend = useCallback(async () => {
     const text = (textareaRef.current?.value ?? "").trim();
     const ws = activeWsRef.current;
-    if ((!text && pendingImages.length === 0) || !ws || sendingRef.current) return;
+    const attached = segment?.wsId === ws?.id ? segment : null;
+    if ((!text && pendingImages.length === 0 && !attached) || !ws || sendingRef.current) return;
     sendingRef.current = true;
     let sent = false;
     try {
@@ -1209,6 +1271,7 @@ export function App() {
         quotedMsg
           ? { messageId: quotedMsg.id, agentId: quotedMsg.agentId, content: quotedMsg.content }
           : undefined,
+        attached ? { firstId: attached.firstId, lastId: attached.lastId } : undefined,
       );
     } finally {
       sendingRef.current = false;
@@ -1220,6 +1283,7 @@ export function App() {
       setPendingImages([]);
     }
     setQuotedMsg(null);
+    if (attached) setSegment(null);
     inputMapRef.current.set(ws.id, "");
     // A send held by a liveness probe can complete after the reader moved to
     // another workspace or kept typing: that draft is not the one sent.
@@ -1236,7 +1300,7 @@ export function App() {
       el.style.height = "36px";
     }
     setHasInput(false);
-  }, [sendMessage, pendingImages, quotedMsg]);
+  }, [sendMessage, pendingImages, quotedMsg, segment]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (isImeKeyEvent(e, composingRef.current, compositionEndTsRef.current)) return;
@@ -1486,6 +1550,9 @@ export function App() {
                               compact={compact}
                               highlight={msg.id === highlightMsgId}
                               onQuote={handleQuote}
+                              onSegment={handleSegment}
+                              inSegment={!!segmentView?.ids.has(msg.id)}
+                              onJump={jumpInActive}
                               onLoadSubagentEvents={onLoadSubagentEvents}
                               onCancelSubagent={onCancelSubagent}
                               onCancelQueued={onCancelQueued}
@@ -1514,6 +1581,23 @@ export function App() {
               </div>
 
               <div className="input-area">
+                {segmentView && (
+                  <div className="quote-bar segment-bar">
+                    <div className="quote-bar-content">
+                      <span className="quote-bar-agent">⧉</span>
+                      <span className="quote-bar-preview">
+                        {segmentLabel({ ...segmentView, omitted: 0 })}
+                      </span>
+                    </div>
+                    <button
+                      className="quote-bar-close"
+                      aria-label="Remove the attached conversation"
+                      onClick={() => setSegment(null)}
+                    >
+                      ✕
+                    </button>
+                  </div>
+                )}
                 {quotedMsg &&
                   (() => {
                     const qa = activeWs.agents.find((a) => a.id === quotedMsg.agentId);

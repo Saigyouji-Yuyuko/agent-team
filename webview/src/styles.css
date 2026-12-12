@@ -1418,7 +1418,8 @@ span.katex-display {
 
 /* In the message's header row, at its end: over the text it would hide its
    first line, and on touch take taps meant for it. */
-.btn-quote {
+.btn-quote,
+.btn-segment {
   flex-shrink: 0;
   align-self: center;
   margin-left: auto;
@@ -1434,15 +1435,19 @@ span.katex-display {
   transition: opacity 0.15s;
 }
 .message:hover .btn-quote,
-.btn-quote:focus-visible {
+.message:hover .btn-segment,
+.btn-quote:focus-visible,
+.btn-segment:focus-visible {
   opacity: 1;
 }
 @media (hover: none) {
-  .btn-quote {
+  .btn-quote,
+  .btn-segment {
     opacity: 0.6;
   }
 }
-.btn-quote:hover {
+.btn-quote:hover,
+.btn-segment:hover {
   color: var(--accent);
   border-color: var(--accent);
 }
@@ -2423,6 +2428,42 @@ button.action-target:hover {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.segment-ref {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 8px;
+  margin-bottom: 4px;
+  border: none;
+  border-left: 2px solid var(--accent);
+  border-radius: 2px;
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  color: var(--text-secondary);
+  background: var(--bg-secondary);
+  cursor: pointer;
+}
+.segment-ref-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.segment-ref:hover {
+  color: var(--text-primary);
+}
+.segment-ref-icon {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+.message-in-segment {
+  box-shadow: inset 2px 0 0 var(--accent);
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+.btn-segment + .btn-quote {
+  margin-left: 4px;
 }
 .quote-bar {
   display: flex;

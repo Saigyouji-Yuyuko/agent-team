@@ -11,6 +11,7 @@ import {
   UsageStats,
 } from "../session/claude";
 import type { GitInfo, PrInfo } from "../repo/git";
+import { buildSegment, type ConversationSegment } from "./segment";
 import { HostSessionHandle, HostRegistry } from "../session/host";
 import type { RateLimitSnapshot } from "../session/codex-rpc";
 import {
@@ -50,6 +51,9 @@ export interface Message {
   forwardRef?: ForwardRef;
   // Sent by another session rather than typed by the user.
   from?: MessageOrigin;
+  // A user's message: the agent it went to.
+  to?: string;
+  segment?: ConversationSegment;
   // Queued-message bookkeeping: which agent will run it and the fully built
   // prompt to dispatch (kept on the message so queues survive restarts).
   queuedFor?: string;
@@ -1245,6 +1249,7 @@ export class Workspace {
     target?: string,
     images?: Array<{ name: string; url: string; path: string }>,
     quote?: { messageId: string; agentId: string | null; content: string },
+    range?: { firstId: string; lastId: string },
   ): Promise<void> {
     let resolvedTarget = target;
     let cleanContent = content;
@@ -1303,6 +1308,14 @@ export class Workspace {
       const quotedFrom = forwardRef?.fromAgent ?? "Unknown";
       prompt = `[Quoted from ${quotedFrom}]:\n${quote.content}\n\n${prompt}`;
     }
+    let segment: ConversationSegment | undefined;
+    if (range) {
+      const nameOf = (id: string) => this.agents.get(id)?.info.name ?? id;
+      const built = buildSegment(this.id, this.messages, range.firstId, range.lastId, nameOf);
+      if (!built) throw new Error("The attached conversation is no longer there");
+      segment = built.segment;
+      prompt = `${built.text}\n\n${prompt || "请先阅读上面的对话片段。"}`;
+    }
     if (images?.length) {
       const refs = images.map((img) => img.path).join("\n");
       prompt = `[User attached image(s). Use the Read tool to view:\n${refs}]\n\n${prompt || "Please look at the attached image(s)."}`;
@@ -1325,6 +1338,8 @@ export class Workspace {
       status: busy ? "queued" : "done",
       images: msgImages?.length ? msgImages : undefined,
       forwardRef,
+      to: agent.info.id,
+      ...(segment && { segment }),
       ...(busy && { queuedFor: agent.info.id, queuedPrompt: prompt }),
       ...(steering && { steering: true }),
     };
