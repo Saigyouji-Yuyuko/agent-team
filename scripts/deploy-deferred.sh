@@ -1,7 +1,9 @@
 #!/bin/bash
 # Build and restart the server after a short delay, detached from the caller.
-# Used when the request comes from an agent running inside this very server:
-# the delay lets its turn finish before the restart kills the session.
+# Used when the request comes from an agent of this very server: the delay
+# lets its turn end first. In worker mode (AGENT_TEAM_WORKERS=1,
+# KillMode=process) the restart leaves every session running; in
+# single-process mode it cuts them all.
 # Usage: setsid nohup scripts/deploy-deferred.sh [delay-seconds] >/dev/null 2>&1 < /dev/null &
 sleep "${1:-10}"
 cd "$(dirname "$0")/.." || exit 1

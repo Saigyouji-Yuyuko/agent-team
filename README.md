@@ -46,7 +46,10 @@ them.
   sessions.
 - **Across projects** — leads message each other's projects
   (`list_projects`, `message_project`).
-- **Surviving restarts and limits** — a turn a server restart cut off is
+- **Surviving restarts and limits** — with `AGENT_TEAM_WORKERS=1` each
+  agent's session runs in a process of its own: a server restart cuts no
+  turn, and a session that crashes takes only its own agent down. A turn
+  that was cut anyway (that crash, or a restart in single-process mode) is
   carried on by the panel itself, whoever started it (told so a start slot
   after the server is back; not what you stopped or wrote to since); a turn
   stopped by the five-hour limit is retried after the window resets; a
@@ -284,15 +287,22 @@ is enough:
 ```ini
 [Service]
 ExecStart=%h/workspace/agent-team/scripts/start-server.sh
+Environment=AGENT_TEAM_WORKERS=1
+KillMode=process
 Restart=always
 ```
+
+`AGENT_TEAM_WORKERS=1` puts each agent's session in a process of its own
+(`dist/worker.js`); `KillMode=process` lets those outlive a restart of the
+server, which takes them up again. A rebuilt `dist/worker.js` replaces each
+of them once its agent is idle. `scripts/drain-upgrade.sh` moves a server
+that still runs single-process to a new commit and to this mode once
+nothing runs, and puts the old one back if anything fails.
 
 If you expose it beyond localhost, put it behind TLS and keep `[auth]` on —
 agents here run with full filesystem access to the folders you give them.
 
-To redeploy from inside a session — an agent working on this repo cannot
-restart the server mid-turn without killing itself —
-`scripts/deploy-deferred.sh [seconds]` builds and restarts after a delay,
+To redeploy from inside a session, `scripts/deploy-deferred.sh [seconds]` builds and restarts after a delay,
 detached from the caller; it logs to `~/.cache/agent-team-deploy.log`.
 
 ## Layout
@@ -301,7 +311,9 @@ detached from the caller; it logs to `~/.cache/agent-team-deploy.log`.
 service/src/     Node server
   server/        HTTP + WebSocket, auth, uploads, quota
   session/       one adapter per backend (claude.ts, codex.ts, cursor.ts, agy.ts;
-                 acp-agent.ts for dsh.ts and codebuddy.ts)
+                 acp-agent.ts for dsh.ts and codebuddy.ts); host.ts / remote.ts
+                 run them here or each in a worker process
+  host/          the worker process: one agent's session behind a socket
   workspace/     message list, event aggregation, persistence, search
   project/       project leads, worker sessions, objectives, the panel's MCP tools
   config/        config.toml, agent presets, the models (presets.ts: what the backends offer + a hand-kept list)
@@ -312,8 +324,8 @@ webview/src/     React UI (Vite)
   panels/        the side panels: agents, files, background work
   project/       the objectives board and dependency graph
   sidebar/ workspace/ viewport/ dev/ fonts/
-scripts/         start script, deferred deploy, SDK capture + smoke tests, demo seed,
-                 font and file-icon import
+scripts/         start script, deferred deploy, drain upgrade, chaos test, SDK capture
+                 + smoke tests, demo seed, font and file-icon import
 .claude/         CLAUDE.md + skills: the rules and playbooks agents load when working here
 ```
 

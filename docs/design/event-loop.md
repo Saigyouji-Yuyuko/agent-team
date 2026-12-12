@@ -431,3 +431,12 @@ P1 的不一致统一成"用户消息优先"：`user` item 一律排到 pending 
 ### 接入
 
 面板域名下的 `/agent-team2/` 由 nginx 的 `/etc/nginx/agent-team2.locations.conf` 转到 9801，`nginx.conf` 在生产那行 include 之后加了它。改动前的 nginx.conf 备份为 `nginx.conf.bak-before-agent-team2-<时间>`。
+
+## 16. 生产升级（2026-12-12）
+
+用 `scripts/drain-upgrade.sh` 把生产（9800）从 `eeb0da2`（单进程）升级到 `16733bb`（worker 模式）。
+
+- **升级前验证**：在生产数据的一致性副本上，新旧代码读出的内容完全一致（8 个工作区、464 条消息、各 agent 的会话 id、模型和调度状态）；新版本以 worker 模式把副本完整跑起来，消息逐条一致；旧代码能读新版本写过的数据，可以回滚。在模拟生产（9803）上演练了正常切换和故意失败后的回滚，并修掉了脚本自身的两个问题：回滚时恢复代码失败会导致旧服务没有重新启动；预构建会挪动生产的 HEAD。
+- **过程**：13:38 开始预构建（check、单元测试、构建全部通过，约 1.5 分钟），13:40 生产已空闲，连续安静 60 秒后切换。停服到新版本起来约 1 秒，13:41:24 核对完毕：8 个工作区、478 条消息都在。
+- **结果**：unit 加上了 `AGENT_TEAM_WORKERS=1` 和 `KillMode=process`；生产工作区里另一个会话未提交的改动原样保留（与新分支重叠的 `styles.css` 两边的改动都在）。备份在 `~/.local/share/agent-team-upgrades/20261212-133846`（数据、unit、旧 `dist`）。
+- **之后**：`deploy-deferred.sh` 的重启只替换 core，不再打断任何会话；`drain-upgrade.sh` 只在从单进程模式迁移时需要。
