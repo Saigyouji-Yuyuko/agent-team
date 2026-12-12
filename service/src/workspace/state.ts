@@ -2,6 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { HistoryDb } from "./history-db";
 import { Message, WorkspaceState } from "./workspace";
+import { replay, type JournalEvent } from "./journal";
 import type { CommandInfo, StreamEvent } from "../session/claude";
 import type { Backend, ModelOption } from "../config/presets";
 
@@ -93,9 +94,22 @@ export function saveWorkspace(
   changed: ReadonlySet<string> | "all" = "all",
 ): boolean {
   const { messages, ...meta } = ws;
-  const wrote = messages ? historyOf(baseDir).save(ws.id, messages, changed) : false;
+  const db = historyOf(baseDir);
+  const wrote = messages ? db.save(ws.id, messages, changed) : false;
   writeJson(metaPath(baseDir, ws.id), meta);
+  // Without its history the state does not hold the message events.
+  if (messages && ws.seq !== undefined) db.dropEvents(ws.id, ws.seq);
   return wrote;
+}
+
+// Returns the last one's position.
+export function appendJournal(
+  baseDir: string,
+  workspaceId: string,
+  events: JournalEvent[],
+  after?: number,
+): number {
+  return historyOf(baseDir).appendEvents(workspaceId, events, after);
 }
 
 // Throws when the history cannot be read: an empty list would be saved
@@ -142,6 +156,25 @@ export function loadAll(baseDir: string): WorkspaceState[] {
         // Left unloaded, so nothing saves an empty history over it.
         console.error(`[state] ${id}: history unreadable`, e);
       }
+    }
+    // What happened after the state was saved. A state without a position
+    // was saved by a build that kept no events, or before this one's first
+    // save: the events written before the file are older than it, those
+    // after it are not.
+    try {
+      const written = ws.seq === undefined ? fs.statSync(file).mtimeMs : 0;
+      const later = historyOf(baseDir)
+        .eventsAfter(id, ws.seq ?? -1)
+        .filter((r) => r.ts > written);
+      if (later.length) {
+        replay(
+          ws,
+          later.map((r) => r.event),
+        );
+        ws.seq = later[later.length - 1].seq;
+      }
+    } catch (e) {
+      console.error(`[state] ${id}: events unreadable, starting from the saved state`, e);
     }
     results.push(ws);
   }

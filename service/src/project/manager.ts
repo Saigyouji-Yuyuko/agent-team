@@ -1049,13 +1049,8 @@ export class ProjectManager {
       w.messages.some((m) => m.status === "queued" && m.queuedFor === agent.info.id);
     if (waits) return 0;
     const delay = this.takeStartSlot();
-    if (delay > 0) {
-      const agentId = agent.info.id;
-      w.pauseAgent(agentId, now + delay);
-      this.later(delay, () => {
-        if (this.host.workspace(w.id) === w) w.endPause(agentId);
-      });
-    }
+    // The hold ends by itself, saved with the workspace.
+    if (delay > 0) w.pauseAgent(agent.info.id, now + delay);
     return delay;
   }
 

@@ -270,12 +270,15 @@ describe("Workspace after a restart", () => {
     expect(reply.id).not.toBe(cut.id);
     expect(ws.getState().agents[0].input).toEqual({ id: go.id, replies: [cut.id, reply.id] });
     expect(ws.messages.find((m) => m.content === "then this")?.status).toBe("queued");
-    // Told once: not again by this start, nor after the next.
+    // Told once: not again by this start, nor after the next (cut while
+    // its reply comes, the guard against carrying on again holds it).
     expect(ws.carryOn(id)).toBe(false);
-    expect(ws.getState().agents[0].cut).toBeUndefined();
+    expect(ws.getState().agents[0]).toMatchObject({ cut: true, carried: { input: go.id } });
 
     await end(session(id));
     expect(session(id).sent).toEqual([PROMPT, "then this"]);
+    await end(session(id));
+    expect(ws.getState().agents[0].cut).toBeUndefined();
     ws.dispose();
   });
 
@@ -619,9 +622,9 @@ describe("Workspace wake-ups", () => {
     session.due = true;
     session.emit("wakeDue");
     await tick();
-    expect(session.sent).toEqual(["first"]);
-    expect(ws.retryLast(agent.id)).toBe(true);
+    // The retry is due: it goes by itself, and first; the wake-up waits.
     expect(session.sent).toEqual(["first", "first"]);
+    expect(ws.retryLast(agent.id)).toBe(false);
     session.isRunning = false;
     session.emit("event", { kind: "result", content: "" });
     await tick();

@@ -14,6 +14,7 @@ import {
 } from "../workspace/workspace";
 import {
   saveWorkspace,
+  appendJournal,
   deleteWorkspaceState,
   saveIndex,
   loadAll,
@@ -103,9 +104,6 @@ export class Server {
   static modelReaders: { claude: typeof readClaudeModels; codex: typeof readCodexModels } | null =
     null;
   private defaultAccount: string | null = null;
-  private retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  // What a start still has to set going: carry-ons and queued messages.
-  private startTimers = new Set<ReturnType<typeof setTimeout>>();
   private lastAccountSwitchAt = 0;
   private archiveTimer: ReturnType<typeof setInterval> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -1108,7 +1106,23 @@ systemctl --user restart agent-team-server
     setTimeout(() => process.exit(0), 500);
   }
 
+  // What changed in its scheduling goes to disk now, ahead of the
+  // debounced save of the whole state.
+  private journal(workspaceId: string): void {
+    const ws = this.workspaces.get(workspaceId);
+    if (!ws) return;
+    const { events, commit } = ws.takeJournal();
+    if (!events.length) return;
+    try {
+      commit(appendJournal(this.baseDir, ws.id, events, ws.journalSeq));
+    } catch (e) {
+      // Left for the next one, or the next save.
+      console.error(`[state] ${ws.id}: events not appended`, e);
+    }
+  }
+
   private persistWorkspace(workspaceId: string): void {
+    this.journal(workspaceId);
     if (this.persistTimers.has(workspaceId)) return;
     this.persistTimers.set(
       workspaceId,
@@ -1141,6 +1155,7 @@ systemctl --user restart agent-team-server
   // Writes the messages that changed; with `all`, compares every one, which
   // is done before a history leaves memory.
   private save(ws: Workspace, all = false): void {
+    this.journal(ws.id);
     const changed = ws.takeChanged();
     try {
       if (saveWorkspace(this.baseDir, ws.getState(), all ? "all" : changed)) {
@@ -1201,10 +1216,6 @@ systemctl --user restart agent-team-server
     for (const workspace of this.workspaces.values()) {
       if (workspace.isArchived) continue;
       for (const [agentId, entry] of workspace.agents) {
-        if (entry.retryPending) {
-          this.scheduleRetry(workspace.id, agentId, (entry.pausedUntil ?? 0) - Date.now());
-          continue;
-        }
         let carries = false;
         if (entry.cut) {
           carries = this.projects.owes(workspace, agentId)
@@ -1215,13 +1226,17 @@ systemctl --user restart agent-team-server
         const queued = workspace.messages.some(
           (m) => m.status === "queued" && m.queuedFor === agentId,
         );
-        if (!carries && !queued) continue;
-        const timer = setTimeout(() => {
-          this.startTimers.delete(timer);
-          if (carries && workspace.carryOn(agentId)) this.persistWorkspace(workspace.id);
-          else workspace.dequeueNext(agentId);
-        }, this.projects.takeStartSlot(1000));
-        this.startTimers.add(timer);
+        if (!carries && !queued && !entry.retryPending) {
+          // A spacing hold saved with it ends at its time.
+          workspace.dequeueNext(agentId);
+          continue;
+        }
+        // In a start slot of its own, a retry not before its time.
+        const now = Date.now();
+        const wait = Math.max((entry.pausedUntil ?? 0) - now, 1000);
+        const until = now + this.projects.takeStartSlot(wait);
+        if (entry.retryPending) workspace.pauseAgent(agentId, until, true);
+        else workspace.pauseAgent(agentId, until, false, "start");
       }
     }
 
@@ -1349,6 +1364,8 @@ systemctl --user restart agent-team-server
     ws.archivedAt = null;
     this.persistWorkspaceNow(ws.id);
     this.broadcastUI({ type: "workspace_unarchived", workspaceId: ws.id });
+    // What came while it was archived (a command's end) goes now.
+    for (const agentId of ws.agents.keys()) ws.dequeueNext(agentId);
     try {
       this.projects.restored(ws);
     } catch (e) {
@@ -1385,30 +1402,6 @@ systemctl --user restart agent-team-server
   // Agents limited in the same window share its reset: their retries take
   // start slots like any start. The pause is saved with the agent, so a
   // restart schedules the retry again.
-  private scheduleRetry(wsId: string, agentId: string, delay: number): void {
-    const key = `${wsId}:${agentId}`;
-    clearTimeout(this.retryTimers.get(key));
-    this.retryTimers.set(
-      key,
-      setTimeout(
-        () => {
-          this.retryTimers.delete(key);
-          const w = this.workspaces.get(wsId);
-          if (!w || !w.agents.has(agentId) || w.isArchived) return;
-          // A turn whose output could not be saved does not run; try later.
-          if (!this.ensureLoaded(w)) {
-            this.scheduleRetry(wsId, agentId, 60_000);
-            return;
-          }
-          if (!w.retryLast(agentId)) w.dequeueNext(agentId);
-          this.persistWorkspace(wsId);
-          this.projects.workerIdle(w);
-        },
-        this.projects.takeStartSlot(Math.max(delay, 1000)),
-      ),
-    );
-  }
-
   private handleRateLimit(
     wsId: string,
     agentId: string,
@@ -1436,7 +1429,7 @@ systemctl --user restart agent-team-server
       const reset = info.resetsAt ? info.resetsAt * 1000 + 60_000 : 0;
       const retryAt = reset > now ? reset : now + 31 * 60_000;
       const cap = codex && info.rateLimitType === "seven_day" ? 8 * 86400_000 : 6 * 3600_000;
-      const delay = Math.min(Math.max(retryAt - now, 60_000), cap);
+      const delay = this.projects.takeStartSlot(Math.min(Math.max(retryAt - now, 60_000), cap));
       ws.pauseAgent(agentId, now + delay, true);
       const at = new Date(now + delay).toLocaleTimeString();
       const limit = info.rateLimitType === "seven_day" ? "weekly" : "5-hour";
@@ -1446,7 +1439,6 @@ systemctl --user restart agent-team-server
           : `⏳ **${agentName}** hit the ${limit} limit — it will be told to carry on at ${at}.`,
       );
       this.persistWorkspace(wsId);
-      this.scheduleRetry(wsId, agentId, delay);
       return;
     }
 
@@ -1492,6 +1484,7 @@ systemctl --user restart agent-team-server
   private makeCallbacks(): WorkspaceCallbacks {
     return {
       onNewMessage: (wsId, msg) => {
+        this.journal(wsId);
         this.broadcastUI({ type: "new_message", workspaceId: wsId, message: msg });
       },
       onStreamEvent: (wsId, agentMsg, event) => {
@@ -1521,6 +1514,7 @@ systemctl --user restart agent-team-server
         this.persistWorkspace(wsId);
       },
       onAgentBusy: (wsId, agentId) => {
+        this.journal(wsId);
         this.broadcastUI({ type: "agent_busy", workspaceId: wsId, agentId });
       },
       onAgentIdle: (wsId, agentId) => {
@@ -1546,8 +1540,10 @@ systemctl --user restart agent-team-server
       },
       onRateLimit: (wsId, agentId, info) => this.handleRateLimit(wsId, agentId, info),
       onCodexQuota: (limits) => this.quota.noteCodex(limits),
-      onMessageRemoved: (wsId, messageId) =>
-        this.broadcastUI({ type: "message_removed", workspaceId: wsId, messageId }),
+      onMessageRemoved: (wsId, messageId) => {
+        this.journal(wsId);
+        this.broadcastUI({ type: "message_removed", workspaceId: wsId, messageId });
+      },
       onAgentUpdated: (wsId, agent, transient) => {
         this.broadcastUI({ type: "agent_updated", workspaceId: wsId, agent });
         if (!transient) this.persistWorkspace(wsId);
@@ -1566,8 +1562,6 @@ systemctl --user restart agent-team-server
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.projects.close();
     fs.unwatchFile(path.join(this.baseDir, "config.toml"));
-    for (const t of this.retryTimers.values()) clearTimeout(t);
-    for (const t of this.startTimers) clearTimeout(t);
     if (this.statusTimer) clearInterval(this.statusTimer);
     if (this.branchTimer) clearInterval(this.branchTimer);
     if (this.archiveTimer) clearInterval(this.archiveTimer);

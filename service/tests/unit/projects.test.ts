@@ -1490,8 +1490,9 @@ describe("rate-limit retries", () => {
       // Past the reset, the retry not yet fired (a restart's ladder).
       w.pauseAgent(agentId, Date.now() - 1, true);
       await call(lead, "message_session", { session_id: w.id, message: "also Y" });
-      expect(s.sent).toHaveLength(1);
-      expect(w.retryLast(agentId)).toBe(true);
+      // Due already: the retry goes as the message comes in, ahead of it.
+      expect(s.sent).toHaveLength(2);
+      expect(w.retryLast(agentId)).toBe(false);
       endTurn(w);
       await vi.advanceTimersByTimeAsync(0);
       expect(s.sent.slice(1)).toEqual([

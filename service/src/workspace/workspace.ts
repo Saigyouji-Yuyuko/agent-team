@@ -10,6 +10,8 @@ import {
   TurnUsage,
   UsageStats,
 } from "../session/claude";
+import { schedOf, type AgentSched, type JournalEvent } from "./journal";
+import { decide, type HoldKind, type ItemKind } from "./scheduler";
 import type { GitInfo, PrInfo } from "../repo/git";
 import { buildSegment, type ConversationSegment } from "./segment";
 import { HostSessionHandle, HostRegistry } from "../session/host";
@@ -117,6 +119,9 @@ export interface AgentState extends AgentInfo {
   // A rate-limit pause still to be retried, with the prompt the retry sends.
   pausedUntil?: number;
   lastPrompt?: string;
+  // Any hold, a spacing one too (pausedUntil above is a retry's alone, for
+  // older builds).
+  hold?: { until: number; kind: HoldKind };
   // AgentEntry.input when it is not `delivered`: the user's own message,
   // so a turn a restart cut is known for whose it was.
   input?: TurnInput;
@@ -199,6 +204,8 @@ export interface WorkspaceState {
   archivedAt?: number | null;
   projectLink?: ProjectLink;
   unread?: number;
+  // The last event (journal.ts) the state holds.
+  seq?: number;
 }
 
 type CommandOutcome = string | { forward: string } | null;
@@ -215,6 +222,8 @@ export interface AgentEntry {
   // The pause ends in a retry of lastPrompt (a rate limit), not just in the
   // queue moving on (spaced starts); with no lastPrompt, in a carry-on.
   retryPending?: boolean;
+  // What a hold that is not a retry's is for (scheduler.ts HoldKind).
+  holdKind?: Exclude<HoldKind, "retry">;
   // Transient "doing X right now" label from the session (see setActivity).
   activity?: string | null;
   runState?: RunState;
@@ -382,9 +391,19 @@ export class Workspace {
   private cb?: WorkspaceCallbacks;
   private hostRegistry: HostRegistry;
   private disposed = false;
+  private stopping = false;
   // Messages changed since the history was last saved; new and dropped
   // ones are found without it (HistoryDb.save).
   private changed = new Set<string>();
+  // The last event appended for it, and what the events said last: each
+  // agent's scheduling state, and the messages they follow.
+  journalSeq: number | undefined;
+  private journaledAgents = new Map<string, string>();
+  private journaledMsgs = new Map<string, string>();
+  // Per agent: the queue's next look once the current event is done, and
+  // the end of its hold.
+  private nextLook = new Map<string, NodeJS.Timeout>();
+  private holdTimers = new Map<string, { at: number; timer: NodeJS.Timeout }>();
 
   constructor(
     id: string,
@@ -552,6 +571,7 @@ export class Workspace {
 
   private pushMessage(msg: Message): void {
     this.messages.push(msg);
+    this.changed.add(msg.id);
     if (msg.timestamp > this.lastActivityAt) this.lastActivityAt = msg.timestamp;
     this.unseen++;
     this.cb?.onNewMessage(this.id, msg);
@@ -571,6 +591,8 @@ export class Workspace {
     this.messagesLoaded = true;
     const last = messages[messages.length - 1];
     if (last && last.timestamp > this.lastActivityAt) this.lastActivityAt = last.timestamp;
+    // A hold that ended while the history was away is looked at again.
+    for (const id of this.agents.keys()) this.later(id);
   }
 
   private pushSystemMessage(content: string): void {
@@ -843,7 +865,7 @@ export class Workspace {
         }
         entry.currentMsg = null;
         this.cb?.onAgentIdle?.(this.id, agentId);
-        setTimeout(() => this.afterTurn(agentId), 0);
+        this.later(agentId);
       } else if (event.kind === "error") {
         // The error is an event (rendered as a red banner where it
         // happened); appending it to the text as well showed it twice.
@@ -857,7 +879,7 @@ export class Workspace {
         this.finished(msg.id, "error", msg.content, msg.events);
         entry.currentMsg = null;
         this.cb?.onAgentIdle?.(this.id, agentId);
-        setTimeout(() => this.afterTurn(agentId), 0);
+        this.later(agentId);
       } else if (event.kind === "subagent_progress" || event.kind === "subagent_done") {
         const msg = this.ensureAgentMsg(entry);
         this.handleSubagentOnMsg(msg, event);
@@ -970,7 +992,7 @@ export class Workspace {
       if (entry) this.cb?.onAgentUpdated?.(this.id, this.agentInfo(entry), true);
       // A turn a session's abort ended has no terminal event; this is the
       // one signal that the queue may move.
-      if (state === "idle") setTimeout(() => this.dequeueNext(agentId), 0);
+      if (state === "idle") this.later(agentId);
     });
     session.on("activity", (activity: string | null) => {
       const entry = this.agents.get(agentId);
@@ -991,6 +1013,7 @@ export class Workspace {
 
     this.releaseSession(agentId, entry);
     this.finalizeAbort(entry, false);
+    this.clearTimers(agentId);
     this.agents.delete(agentId);
 
     if (entry.info.isDefault && this.agents.size > 0) {
@@ -1010,7 +1033,7 @@ export class Workspace {
     const dropped = queued.filter((m) => m.queuedFor === agentId).map((m) => m.id);
     this.messages = this.messages.filter((m) => !dropped.includes(m.id));
     if (heir && dropped.length < queued.length) {
-      setTimeout(() => this.dequeueNext(heir.info.id), 0);
+      this.later(heir.info.id);
     }
 
     this.pushSystemMessage(`${entry.info.avatar} **${entry.info.name}** left the team`);
@@ -1030,6 +1053,7 @@ export class Workspace {
   // forget it, without starting anything still queued.
   dispose(): void {
     this.disposed = true;
+    this.clearTimers();
     for (const [agentId, entry] of this.agents) this.releaseSession(agentId, entry);
     this.agents.clear();
   }
@@ -1335,8 +1359,9 @@ export class Workspace {
     // would only hold their message up: it goes in its place.
     if (!agent.lastPrompt) this.dropRetry(agent);
     const retried = agent.retryPending && !agent.session.isRunning && this.retryLast(agent.info.id);
-    const busy = retried || agent.session.isRunning;
-    const steering = busy && !retried && this.steerable(agent);
+    const busy =
+      retried || agent.session.isRunning || this.usersWaiting(agent) || this.startHeld(agent);
+    const steering = busy && !retried && this.steerable(agent, true);
     const userMsg: Message = {
       id: genId("msg"),
       kind: "user",
@@ -1353,7 +1378,7 @@ export class Workspace {
     };
     this.pushMessage(userMsg);
     if (steering) await this.steer(agent, userMsg);
-    if (busy) return;
+    if (busy) return this.dequeueNext(agent.info.id);
 
     await this.dispatchPrompt(agent, prompt, userMsg);
   }
@@ -1362,15 +1387,40 @@ export class Workspace {
   // backend takes one mid-turn (Codex), and neither messages waiting ahead
   // nor a rate limit hold the queue. Decided before the message is shown,
   // so clients know it from the start (no cancelling it).
-  private steerable(agent: AgentEntry): boolean {
+  // The user's message goes ahead of the others', so only theirs count.
+  private steerable(agent: AgentEntry, user = false): boolean {
     return (
       !!agent.session.steer &&
       agent.session.isRunning &&
       agent.session.canSteer !== false &&
       !this.held(agent) &&
       !this.messages.some(
-        (m) => m.status === "queued" && m.queuedFor === agent.info.id && !m.steering,
+        (m) =>
+          m.status === "queued" &&
+          m.queuedFor === agent.info.id &&
+          !m.steering &&
+          (!user || itemKind(m) === "user"),
       )
+    );
+  }
+
+  // A restart's start slot holds even the user's message (scheduler.ts).
+  private startHeld(agent: AgentEntry): boolean {
+    return (
+      !agent.retryPending &&
+      agent.holdKind === "start" &&
+      !!agent.pausedUntil &&
+      Date.now() < agent.pausedUntil
+    );
+  }
+
+  private usersWaiting(agent: AgentEntry): boolean {
+    return this.messages.some(
+      (m) =>
+        m.status === "queued" &&
+        m.queuedFor === agent.info.id &&
+        !m.steering &&
+        itemKind(m) === "user",
     );
   }
 
@@ -1447,13 +1497,15 @@ export class Workspace {
     if (!agent) throw new Error(`"${this.name}" has no agent to take the message`);
     // A turn a restart cut off carries on first: the message would take
     // its place, and the agent never hear of it. Not when the message is
-    // that word itself (the project manager's, to a worker).
-    const carried = !!agent.cut && text !== CARRY_ON && this.carryOn(agent.info.id);
+    // that word itself (the project manager's, to a worker): it is the
+    // carry-on.
+    if (text === CARRY_ON) agent.cut = false;
+    const cut = !!agent.cut && !this.isArchived;
     const paused = this.held(agent);
     const waiting = this.messages.some(
       (m) => m.status === "queued" && m.queuedFor === agent.info.id && !m.steering,
     );
-    const queued = carried || agent.session.isRunning || paused || waiting;
+    const queued = cut || agent.session.isRunning || paused || waiting;
     const steering = queued && this.steerable(agent);
     const msg: Message = {
       id: genId("msg"),
@@ -1471,7 +1523,11 @@ export class Workspace {
       void this.dispatchPrompt(agent, prompt, msg);
       return "sent";
     }
-    if (!steering) return "queued";
+    if (!steering) {
+      // A cut turn carries on ahead of it.
+      this.dequeueNext(agent.info.id);
+      return "queued";
+    }
     void this.steer(agent, msg);
     return "steered";
   }
@@ -1508,45 +1564,126 @@ export class Workspace {
     }
   }
 
-  // A turn ended. A retry that fell due while it ran goes now, through the
-  // process already up: the start slots space new ones (the server's timer).
-  private afterTurn(agentId: string): void {
-    const entry = this.agents.get(agentId);
-    if (entry?.retryPending && Date.now() >= (entry.pausedUntil ?? 0) && this.retryLast(agentId)) {
-      return;
-    }
-    this.dequeueNext(agentId);
+  // The queue's next look, once the event at hand is done (the session's
+  // own bookkeeping, isRunning, settles with it). Many asks, one look.
+  private later(agentId: string): void {
+    if (this.nextLook.has(agentId)) return;
+    this.nextLook.set(
+      agentId,
+      setTimeout(() => {
+        this.nextLook.delete(agentId);
+        this.dequeueNext(agentId);
+      }, 0),
+    );
   }
 
-  // Runs whenever an agent becomes idle: promote the oldest queued message
-  // for that agent and dispatch its stored prompt.
+  private schedView(entry: AgentEntry) {
+    const id = entry.info.id;
+    return {
+      now: Date.now(),
+      running: entry.session.isRunning,
+      hold: entry.retryPending
+        ? { until: entry.pausedUntil ?? 0, kind: "retry" as const }
+        : entry.pausedUntil !== undefined
+          ? { until: entry.pausedUntil, kind: entry.holdKind ?? ("spacing" as const) }
+          : null,
+      cut: !!entry.cut && !this.isArchived,
+      queue: this.messages
+        .filter((m) => m.status === "queued" && m.queuedFor === id && !m.steering)
+        .map((m) => ({ id: m.id, kind: itemKind(m) })),
+      wakeDue: !!entry.session.wakeDue,
+    };
+  }
+
+  // Moves the agent's queue as far as it goes now (scheduler.ts decides):
+  // a retry that fell due, the user's messages, a cut turn's carry-on,
+  // other sessions' messages, ends of commands, a wake-up. A hold leaves a
+  // timer for its end.
   dequeueNext(agentId: string): void {
-    const entry = this.agents.get(agentId);
-    if (this.disposed || !entry || entry.session.isRunning) return;
-    if (this.held(entry)) return;
-    const msg = this.messages.find(
-      (m) => m.status === "queued" && m.queuedFor === agentId && !m.steering,
-    );
-    if (!msg) {
-      // After the queue, as the CLI orders its own wake-ups.
-      const wake = entry.session.wakeDue ? entry.session.takeWake?.() : null;
-      if (wake) {
-        void this.dispatchPrompt(entry, wake.prompt, undefined, {
-          kind: "notice",
-          level: "wakeup",
-          content:
-            wake.banner ??
-            "Scheduled wake-up fired — sent by the panel: the CLI process that held it is gone.",
-        });
+    if (this.stopping) return this.clearTimers();
+    for (let step = 0; step < 8; step++) {
+      const entry = this.agents.get(agentId);
+      if (this.disposed || !entry || !this.messagesLoaded) return;
+      const d = decide(this.schedView(entry));
+      switch (d.act) {
+        case "wait":
+          this.holdUntil(agentId, d.until);
+          return;
+        case "release":
+          entry.pausedUntil = undefined;
+          entry.holdKind = undefined;
+          continue;
+        case "retry":
+          if (this.retryLast(agentId)) return;
+          continue;
+        case "carry_on":
+          if (this.carryOn(agentId)) return;
+          entry.cut = false;
+          continue;
+        case "wake": {
+          const wake = entry.session.takeWake?.();
+          if (wake) {
+            void this.dispatchPrompt(entry, wake.prompt, undefined, {
+              kind: "notice",
+              level: "wakeup",
+              content:
+                wake.banner ??
+                "Scheduled wake-up fired — sent by the panel: the CLI process that held it is gone.",
+            });
+          }
+          return;
+        }
+        case "dispatch": {
+          const msgs = d.ids.map((id) => this.messages.find((m) => m.id === id)!);
+          const prompts = msgs.map((m) => m.queuedPrompt ?? m.content);
+          for (const m of msgs) {
+            m.status = "done";
+            delete m.queuedPrompt;
+            delete m.queuedFor;
+            this.finished(m.id, "done", m.content);
+          }
+          const wake = d.wake ? entry.session.takeWake?.() : null;
+          if (wake) prompts.push(wake.prompt);
+          void this.dispatchPrompt(entry, prompts.join("\n\n"), msgs[0]);
+          return;
+        }
       }
-      return;
     }
-    const prompt = msg.queuedPrompt ?? msg.content;
-    msg.status = "done";
-    delete msg.queuedPrompt;
-    delete msg.queuedFor;
-    this.finished(msg.id, "done", msg.content);
-    void this.dispatchPrompt(entry, prompt, msg);
+  }
+
+  private holdUntil(agentId: string, at: number | undefined): void {
+    const had = this.holdTimers.get(agentId);
+    if (had?.at === at) return;
+    if (had) clearTimeout(had.timer);
+    this.holdTimers.delete(agentId);
+    if (at === undefined) return;
+    // Its timer firing ends the hold, a millisecond early too.
+    const timer = setTimeout(
+      () => {
+        this.holdTimers.delete(agentId);
+        const entry = this.agents.get(agentId);
+        if (entry?.pausedUntil === at) {
+          if (entry.retryPending) entry.pausedUntil = Math.min(at, Date.now());
+          else {
+            entry.pausedUntil = undefined;
+            entry.holdKind = undefined;
+          }
+        }
+        this.dequeueNext(agentId);
+      },
+      Math.max(0, at - Date.now()),
+    );
+    this.holdTimers.set(agentId, { at, timer });
+  }
+
+  private clearTimers(agentId?: string): void {
+    for (const map of [this.nextLook, this.holdTimers] as Array<Map<string, unknown>>) {
+      for (const [id, v] of map) {
+        if (agentId && id !== agentId) continue;
+        clearTimeout((v as { timer?: NodeJS.Timeout }).timer ?? (v as NodeJS.Timeout));
+        map.delete(id);
+      }
+    }
   }
 
   // After a restart: whether the agent is to be told to carry on the turn
@@ -1628,22 +1765,29 @@ export class Workspace {
   }
 
   // Hold an agent's queue until `until`; with `retry`, a rate-limit backoff
-  // that only retryLast ends.
-  pauseAgent(agentId: string, until: number, retry = false): void {
+  // that only its retry ends. The queue moves on by itself at the end.
+  pauseAgent(
+    agentId: string,
+    until: number,
+    retry = false,
+    kind: Exclude<HoldKind, "retry"> = "spacing",
+  ): void {
     const entry = this.agents.get(agentId);
     if (!entry) return;
     entry.pausedUntil = until;
     entry.retryPending = retry;
+    entry.holdKind = retry ? undefined : kind;
+    this.later(agentId);
   }
 
-  // A spacing pause is over: lift it and move the queue, behind the turn a
-  // restart cut when its own slot came during the pause. Its timer can fire
-  // a millisecond before Date.now() reaches the end of the pause.
+  // A spacing pause is over before its time: lift it and move the queue,
+  // behind the turn a restart cut.
   endPause(agentId: string): void {
     const entry = this.agents.get(agentId);
     if (!entry || entry.retryPending) return;
     entry.pausedUntil = undefined;
-    if (!this.carryOn(agentId)) this.dequeueNext(agentId);
+    entry.holdKind = undefined;
+    this.dequeueNext(agentId);
   }
 
   private held(entry: AgentEntry): boolean {
@@ -1654,6 +1798,7 @@ export class Workspace {
     if (!entry.retryPending) return;
     entry.retryPending = false;
     entry.pausedUntil = undefined;
+    this.holdUntil(entry.info.id, undefined);
   }
 
   // Rate-limit recovery, if a retry is still pending (a stop or an archive
@@ -1720,7 +1865,8 @@ export class Workspace {
     const prompt = `[Forwarded message from ${author.name}]:\n\n${original.content}`;
     if (!agent.lastPrompt) this.dropRetry(agent);
     const retried = agent.retryPending && !agent.session.isRunning && this.retryLast(agent.info.id);
-    const busy = retried || agent.session.isRunning;
+    const busy =
+      retried || agent.session.isRunning || this.usersWaiting(agent) || this.startHeld(agent);
     const userMsg: Message = {
       id: genId("msg"),
       kind: "user",
@@ -1732,7 +1878,7 @@ export class Workspace {
       ...(busy && { queuedFor: agent.info.id, queuedPrompt: prompt }),
     };
     this.pushMessage(userMsg);
-    if (busy) return;
+    if (busy) return this.dequeueNext(agent.info.id);
 
     await this.dispatchPrompt(agent, prompt, userMsg);
   }
@@ -1755,6 +1901,9 @@ export class Workspace {
   }
 
   abortAll(by: "user" | "restart" = "user"): void {
+    // The server is going down: nothing more starts here; the next start
+    // takes up what was cut.
+    if (by === "restart") this.stopping = true;
     for (const entry of this.agents.values()) {
       const busy = this.hasWork(entry);
       entry.session.abort();
@@ -1823,7 +1972,7 @@ export class Workspace {
     entry.currentMsg = null;
     this.settleStale(entry);
     this.cb?.onAgentIdle?.(this.id, entry.info.id);
-    setTimeout(() => this.dequeueNext(entry.info.id), 0);
+    this.later(entry.info.id);
   }
 
   clearContext(agentId: string): boolean {
@@ -1920,21 +2069,75 @@ export class Workspace {
         return {
           ...a.info,
           session: { ...session, config: { ...session.config, providerEnv: undefined } },
-          ...(a.delivered && {
-            delivered: { ...a.delivered, ...(a.input !== a.delivered && { since: true }) },
-          }),
-          ...(a.retryPending && { pausedUntil: a.pausedUntil, lastPrompt: a.lastPrompt }),
-          ...(a.input && a.input !== a.delivered && { input: a.input }),
-          ...((a.cut || this.owedWork(a)) && { cut: true }),
-          ...(a.carried && Date.now() - a.carried.at < CARRY_AGAIN_MS && { carried: a.carried }),
+          ...this.agentSched(a),
         };
       }),
       ...(this.messagesLoaded && { messages: this.messages }),
+      ...(this.journalSeq !== undefined && { seq: this.journalSeq }),
       createdAt: this.createdAt,
       lastActivityAt: this.lastActivityAt,
       archivedAt: this.archivedAt,
       ...(this.projectLink && { projectLink: this.projectLink }),
       ...(this.unseen && { unread: this.unseen }),
+    };
+  }
+
+  private agentSched(a: AgentEntry): AgentSched {
+    return {
+      ...(a.delivered && {
+        delivered: { ...a.delivered, ...(a.input !== a.delivered && { since: true }) },
+      }),
+      ...(a.retryPending && { pausedUntil: a.pausedUntil, lastPrompt: a.lastPrompt }),
+      ...(a.retryPending
+        ? { hold: { until: a.pausedUntil ?? 0, kind: "retry" as const } }
+        : a.pausedUntil !== undefined &&
+          a.pausedUntil > Date.now() && {
+            hold: { until: a.pausedUntil, kind: a.holdKind ?? ("spacing" as const) },
+          }),
+      ...(a.input && a.input !== a.delivered && { input: a.input }),
+      // A reply still coming is a turn a stop now would cut off: saved so,
+      // a crash before its end carries it on.
+      ...((a.cut || this.owedWork(a) || a.currentMsg?.status === "streaming") && { cut: true }),
+      ...(a.carried && Date.now() - a.carried.at < CARRY_AGAIN_MS && { carried: a.carried }),
+    };
+  }
+
+  // What changed since the events last appended: each agent whose
+  // scheduling state did, and the messages it follows (queued ones, and
+  // the user's new or changed ones). `commit` once they are on disk.
+  takeJournal(): { events: JournalEvent[]; commit: (seq: number) => void } {
+    const events: JournalEvent[] = [];
+    const agents = new Map<string, string>();
+    for (const a of this.agents.values()) {
+      const sched = schedOf(this.agentSched(a));
+      const json = JSON.stringify(sched);
+      agents.set(a.info.id, json);
+      if (this.journaledAgents.get(a.info.id) !== json) {
+        events.push({ type: "agent", agent: a.info.id, sched });
+      }
+    }
+    let msgs = this.journaledMsgs;
+    if (this.messagesLoaded) {
+      msgs = new Map();
+      for (const m of this.messages) {
+        const had = this.journaledMsgs.get(m.id);
+        const follows = m.status === "queued" || (m.kind === "user" && this.changed.has(m.id));
+        if (!follows && had === undefined) continue;
+        const json = JSON.stringify(m);
+        if (follows) msgs.set(m.id, json);
+        if (had !== json) events.push({ type: "message", message: JSON.parse(json) as Message });
+      }
+      for (const id of this.journaledMsgs.keys()) {
+        if (!this.messages.some((m) => m.id === id)) events.push({ type: "message_removed", id });
+      }
+    }
+    return {
+      events,
+      commit: (seq) => {
+        this.journalSeq = seq;
+        this.journaledAgents = agents;
+        this.journaledMsgs = msgs;
+      },
     };
   }
 
@@ -1960,6 +2163,7 @@ export class Workspace {
     // No messages: the history could not be read, and a save must not
     // write an empty one over it.
     ws.messagesLoaded = state.messages !== undefined;
+    const host = hostRegistry.get(hostId) ?? hostRegistry.getDefault()!;
     const cut = new Set<string>();
     ws.messages = (state.messages ?? []).map((m) => {
       const msg = {
@@ -1990,7 +2194,6 @@ export class Workspace {
       state.createdAt,
     );
 
-    const host = hostRegistry.get(hostId) ?? hostRegistry.getDefault()!;
     for (const agentState of state.agents) {
       const session = host.restoreSession(agentState.id, agentState.session);
       const handler = ws.attachSession(agentState.id, session);
@@ -2007,9 +2210,13 @@ export class Workspace {
         session,
         handler,
         currentMsg: null,
-        pausedUntil: agentState.pausedUntil,
+        pausedUntil: agentState.hold?.until ?? agentState.pausedUntil,
         lastPrompt: agentState.lastPrompt,
-        retryPending: agentState.pausedUntil !== undefined,
+        retryPending: agentState.hold
+          ? agentState.hold.kind === "retry"
+          : agentState.pausedUntil !== undefined,
+        ...(agentState.hold &&
+          agentState.hold.kind !== "retry" && { holdKind: agentState.hold.kind }),
         // Saved as cut, or a reply of its was still coming when the server
         // went down unsaved.
         cut:
@@ -2030,14 +2237,23 @@ export class Workspace {
       if (agentState.input) {
         const { waiting, ...input } = agentState.input;
         const last = input.replies[input.replies.length - 1];
-        if (input.stopped !== "user" && (waiting || cut.has(last))) input.stopped = "restart";
+        if (input.stopped !== "user" && (waiting || cut.has(last))) {
+          input.stopped = "restart";
+        }
         ws.agents.get(agentState.id)!.input = input;
       }
       if (agentState.carried) ws.agents.get(agentState.id)!.carried = agentState.carried;
     }
+    // The state as restored is what the next events are told apart from.
+    ws.takeJournal().commit(state.seq ?? -1);
+    ws.journalSeq = state.seq;
 
     return ws;
   }
+}
+
+function itemKind(m: Message): ItemKind {
+  return !m.from ? "user" : "session";
 }
 
 // The model answered in the reply: text, thinking or a tool call, not just

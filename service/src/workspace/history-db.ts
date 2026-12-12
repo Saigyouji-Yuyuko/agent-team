@@ -3,6 +3,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { DatabaseSync } from "node:sqlite";
 import type { Message } from "./workspace";
+import type { JournalEvent } from "./journal";
 
 // Every workspace's messages, one row each, the Message as JSON. A save
 // writes only the messages that changed: a long history is tens of
@@ -37,6 +38,14 @@ export class HistoryDb {
         primary key (session, id)
       );
       create index if not exists messages_order on messages (session, seq);
+      create table if not exists events (
+        session text not null,
+        seq integer not null,
+        ts integer not null,
+        type text not null,
+        body text not null,
+        primary key (session, seq)
+      );
     `);
   }
 
@@ -103,7 +112,47 @@ export class HistoryDb {
     return wrote;
   }
 
+  // Returns the last one's position, past `after` too (a saved state's,
+  // when the file lost its events).
+  appendEvents(session: string, events: JournalEvent[], after = -1): number {
+    const last = this.db
+      .prepare("select max(seq) as seq from events where session = ?")
+      .get(session) as { seq: number | null };
+    let seq = Math.max(last.seq ?? -1, after);
+    const insert = this.db.prepare(
+      "insert into events (session, seq, ts, type, body) values (?, ?, ?, ?, ?)",
+    );
+    const ts = Date.now();
+    this.db.exec("begin immediate");
+    try {
+      for (const e of events) insert.run(session, ++seq, ts, e.type, JSON.stringify(e));
+      this.db.exec("commit");
+    } catch (e) {
+      if (this.db.isTransaction) this.db.exec("rollback");
+      throw e;
+    }
+    return seq;
+  }
+
+  // Throws when one cannot be parsed: replaying around it would be wrong.
+  eventsAfter(
+    session: string,
+    seq: number,
+  ): Array<{ seq: number; ts: number; event: JournalEvent }> {
+    const rows = this.db
+      .prepare("select seq, ts, body from events where session = ? and seq > ? order by seq")
+      .all(session, seq) as Array<{ seq: number; ts: number; body: string }>;
+    return rows.map((r) => ({ seq: r.seq, ts: r.ts, event: JSON.parse(r.body) as JournalEvent }));
+  }
+
+  // The ones a saved state holds; `upTo` itself stays, so the positions
+  // go on from it and never fall back under a saved state's.
+  dropEvents(session: string, upTo: number): void {
+    this.db.prepare("delete from events where session = ? and seq < ?").run(session, upTo);
+  }
+
   delete(session: string): void {
+    this.db.prepare("delete from events where session = ?").run(session);
     this.db.prepare("delete from messages where session = ?").run(session);
     this.written.delete(session);
     this.nextSeq.delete(session);
