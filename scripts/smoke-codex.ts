@@ -3,7 +3,8 @@
 // Usage: npm run smoke:codex -- <slug> [effort]
 import { execFileSync } from "node:child_process";
 import type { StreamEvent } from "../service/src/session/claude.ts";
-import { CodexSession } from "../service/src/session/codex.ts";
+import { CodexSession, readCodexModels } from "../service/src/session/codex.ts";
+import { setOfferedModels } from "../service/src/config/presets.ts";
 import { codexBinary } from "../service/src/session/codex-rpc.ts";
 
 const [slug, effort] = process.argv.slice(2);
@@ -15,12 +16,17 @@ if (!slug) {
 const bin = codexBinary();
 console.log(`binary: ${bin} (${execFileSync(bin, ["--version"], { encoding: "utf-8" }).trim()})`);
 
+// As the server does: the account's models, so a `[1m]` id gets its window.
+const offered = await readCodexModels();
+if (offered) setOfferedModels("codex", offered);
+
 const session = new CodexSession({ cwd: "/tmp", backend: "codex", model: slug, effort });
 let text = "";
 session.on("event", (e: StreamEvent) => {
   if (e.kind === "text_delta") text += e.content;
   if (e.kind === "result" || e.kind === "error") {
     console.log(e.kind === "result" ? `result: ${text.trim()}` : `error: ${e.content}`);
+    if (e.context) console.log(`context: ${e.context.tokens}/${e.context.window}`);
     session.abort();
     process.exit(e.kind === "result" ? 0 : 1);
   }

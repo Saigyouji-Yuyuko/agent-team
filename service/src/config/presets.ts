@@ -23,6 +23,9 @@ export interface ModelOption {
   // Input context window in tokens, when it differs from the backend default
   // (codex reads it from `model_context_window`; Claude encodes it in the id).
   contextWindow?: number;
+  // Codex: the largest window the model takes (models_cache.json
+  // `max_context_window`), offered as its `[1m]` variant.
+  maxContextWindow?: number;
   // Codex: the `service_tier` that the model metadata lists as its Fast mode.
   fastTier?: string;
   // Effort the backend runs at when none is set explicitly (codex model
@@ -477,10 +480,26 @@ function asSaid(backend: Backend, own: ModelOption[]): ModelOption[] {
       [...MODEL_OPTIONS, ...LEGACY_MODELS].find((m) => m.id === o.id),
     );
     out.push(model);
+    let varied = false;
     for (const h of hand) {
       if (base(h.id) !== o.id || own.some((x) => x.id === h.id)) continue;
+      varied = true;
       const variant = withHand({ ...o, id: h.id }, h);
       out.push(variant.label === model.label ? { ...variant, label: `${h.label} (1M)` } : variant);
+    }
+    // A codex model the hand-kept list does not name gets its variant where
+    // codex says it takes a larger window than its default.
+    const kept = hand.some((h) => h.id === o.id);
+    const max = model.maxContextWindow;
+    if (
+      backend === "codex" &&
+      !varied &&
+      !kept &&
+      !o.id.includes("[") &&
+      max &&
+      max > (model.contextWindow ?? CODEX_CONTEXT)
+    ) {
+      out.push({ ...model, id: `${o.id}[1m]`, label: `${model.label} (1M)`, contextWindow: max });
     }
   }
   return out;
@@ -562,6 +581,8 @@ export function claudeOffer(
 
 // Codex's own list (the app-server's model/list), without the models it
 // marks hidden.
+// `windows`: what codex's models_cache.json says of each model's context
+// windows (model/list says nothing of them).
 export function codexOffer(
   models: Array<{
     id: string;
@@ -571,17 +592,42 @@ export function codexOffer(
     defaultReasoningEffort?: string;
     serviceTiers?: Array<{ id: string }> | null;
   }>,
+  windows: CodexWindows = {},
 ): ModelOption[] {
   return models
     .filter((m) => !m.hidden)
-    .map((m) => ({
-      id: m.id,
-      label: m.displayName,
-      backend: "codex" as const,
-      effortLevels: (m.supportedReasoningEfforts ?? []).map((e) => e.reasoningEffort),
-      ...(m.defaultReasoningEffort && { defaultEffort: m.defaultReasoningEffort }),
-      ...(m.serviceTiers?.some((t) => t.id === CODEX_FAST) && { fastTier: CODEX_FAST }),
-    }));
+    .map((m) => {
+      const w = windows[m.id];
+      return {
+        id: m.id,
+        label: m.displayName,
+        backend: "codex" as const,
+        effortLevels: (m.supportedReasoningEfforts ?? []).map((e) => e.reasoningEffort),
+        ...(m.defaultReasoningEffort && { defaultEffort: m.defaultReasoningEffort }),
+        ...(m.serviceTiers?.some((t) => t.id === CODEX_FAST) && { fastTier: CODEX_FAST }),
+        ...(w?.contextWindow && { contextWindow: w.contextWindow }),
+        ...(w?.maxContextWindow && { maxContextWindow: w.maxContextWindow }),
+      };
+    });
+}
+
+export type CodexWindows = Record<string, { contextWindow?: number; maxContextWindow?: number }>;
+
+// The windows in codex's models_cache.json ({models: [{slug,
+// context_window, max_context_window}]}); nothing where it cannot be read.
+export function codexWindows(cache: unknown): CodexWindows {
+  const out: CodexWindows = {};
+  const models = (cache as { models?: unknown } | null)?.models;
+  if (!Array.isArray(models)) return out;
+  for (const m of models as Array<Record<string, unknown>>) {
+    if (typeof m?.slug !== "string") continue;
+    const num = (v: unknown) => (typeof v === "number" && v > 0 ? v : undefined);
+    out[m.slug] = {
+      contextWindow: num(m.context_window),
+      maxContextWindow: num(m.max_context_window),
+    };
+  }
+  return out;
 }
 
 // An ACP agent's model option: the ids it takes, under the panel's prefix,

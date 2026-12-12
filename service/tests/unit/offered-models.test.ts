@@ -8,7 +8,9 @@ import {
   claudeOffer,
   codexContextWindow,
   codexFastTier,
+  codexModelId,
   codexOffer,
+  codexWindows,
   defaultEffortForModel,
   effortLevelsForModel,
   findModelOption,
@@ -158,6 +160,44 @@ describe("the models a backend offers", () => {
     expect(ids("codex")).not.toContain("gpt-5.6-sol");
     expect(findModelOption("gpt-5.6-sol")?.label).toBe("GPT-5.6 Sol");
     expect(effortLevelsForModel("gpt-5.6-sol")).toContain("ultra");
+  });
+
+  it("offers a 1M variant of each codex model whose cache entry takes a larger window", () => {
+    const windows = codexWindows(
+      JSON.parse(
+        JSON.stringify({
+          models: [
+            { slug: "gpt-6.2-sol", context_window: 500_000, max_context_window: 872_000 },
+            { slug: "gpt-6.2-astra", context_window: 272_000, max_context_window: 272_000 },
+            { slug: "gpt-6-astra", context_window: 272_000, max_context_window: 872_000 },
+          ],
+        }),
+      ),
+    );
+    setOfferedModels("codex", codexOffer(said.codex.modelList, windows));
+    const codex = ids("codex");
+    expect(codex).toContain("gpt-6.2-sol[1m]");
+    expect(findModelOption("gpt-6.2-sol[1m]")).toMatchObject({
+      label: "GPT-6.2-Sol (1M)",
+      contextWindow: 872_000,
+      fastTier: "priority",
+    });
+    expect(codexContextWindow("gpt-6.2-sol[1m]")).toBe(872_000);
+    expect(codexModelId("gpt-6.2-sol[1m]")).toBe("gpt-6.2-sol");
+    // A model that takes no more than its default, or one the cache does
+    // not know, has none.
+    expect(codex).not.toContain("gpt-6.2-astra[1m]");
+    expect(codex).not.toContain("gpt-6.1-terra[1m]");
+    // The hand-kept variant is not doubled.
+    expect(codex.filter((id) => id === "gpt-6-astra[1m]")).toHaveLength(1);
+    // A variant offered as such gets none of its own.
+    setOfferedModels(
+      "codex",
+      codexOffer([{ id: "gpt-x[1m]", displayName: "X" }], {
+        "gpt-x[1m]": { contextWindow: 272_000, maxContextWindow: 872_000 },
+      }),
+    );
+    expect(ids("codex")).toEqual(["gpt-x[1m]"]);
   });
 
   it("lists an ACP agent's models from its model option, the hand-kept levels with those it knows", () => {
