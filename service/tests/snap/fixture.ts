@@ -37,6 +37,8 @@ export interface Replay {
   messages: Message[];
   events: StreamEvent[];
   states: string[];
+  // The sessions' activity labels as they changed (null: cleared).
+  activities: Array<string | null>;
   // What the sessions reported as usage limits (the server's rateLimit).
   limits: { rateLimitType?: string; resetsAt?: number }[];
   // Every session handle the workspace created, in order (a restart adds one).

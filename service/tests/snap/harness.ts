@@ -295,6 +295,7 @@ export async function replay(backend: Backend, rec: Recording, fixture: Fixture)
   for (const entry of ws.agents.values()) entry.session.setPanelTools?.(tools);
   const events: StreamEvent[] = [];
   const states: string[] = [];
+  const activities: Array<string | null> = [];
   const limits: Replay["limits"] = [];
   const seen = new Set<HostSessionHandle>();
   const wrapped = new Set<(e: StreamEvent) => void>();
@@ -304,6 +305,7 @@ export async function replay(backend: Backend, rec: Recording, fixture: Fixture)
       seen.add(s);
       s.on("event", (e: StreamEvent) => events.push(JSON.parse(JSON.stringify(e)) as StreamEvent));
       s.on("runState", (st: string) => states.push(st));
+      s.on("activity", (a: string | null) => activities.push(a));
       s.on("rateLimit", (info: Replay["limits"][number]) => limits.push(info));
       // Where the workspace starts the reply to a steered message.
       s.on("steered", () => events.push({ kind: "steered" as StreamEvent["kind"], content: "" }));
@@ -410,6 +412,7 @@ export async function replay(backend: Backend, rec: Recording, fixture: Fixture)
         messages: ws.messages,
         events,
         states,
+        activities,
         limits,
         sessions: host.created,
         sent: player.sent,
@@ -472,6 +475,7 @@ export async function replay(backend: Backend, rec: Recording, fixture: Fixture)
     messages: ws.messages,
     events,
     states,
+    activities,
     limits,
     sessions: host.created,
     sent: [],

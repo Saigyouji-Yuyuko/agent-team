@@ -284,7 +284,12 @@ export type ThreadItem =
       type: "commandExecution";
       id: string;
       command: string;
-      commandActions: Array<{ type: string; command: string }>;
+      commandActions: Array<{
+        type: string;
+        command: string;
+        path?: string | null;
+        query?: string | null;
+      }>;
       status: "inProgress" | "completed" | "failed" | "declined";
       aggregatedOutput: string | null;
       exitCode: number | null;
@@ -324,6 +329,7 @@ export type ThreadItem =
       status: string;
       receiverThreadIds: string[];
       prompt: string | null;
+      agentsStates?: Record<string, { status: string; message: string | null } | undefined>;
     }
   | {
       type: "subAgentActivity";
@@ -331,7 +337,10 @@ export type ThreadItem =
       kind: "started" | "interacted" | "interrupted" | "completed";
       agentThreadId: string;
       agentPath: string;
+      model?: string | null;
+      reasoningEffort?: string | null;
     }
+  | { type: "sleep"; id: string; durationMs: number }
   | { type: "webSearch"; id: string; query: string }
   | { type: "imageView"; id: string; path: string }
   | { type: "plan"; id: string; text: string }

@@ -818,6 +818,80 @@ describe("codex session races", () => {
   });
 });
 
+describe("codex's waits and subagents", () => {
+  const usage = (input: number, total: number) => ({
+    total: {},
+    last: {
+      inputTokens: input,
+      cachedInputTokens: 0,
+      outputTokens: 0,
+      reasoningOutputTokens: 0,
+      cacheWriteInputTokens: 0,
+      totalTokens: total,
+    },
+  });
+
+  it("labels the agent while it sleeps, and a Stop clears the label", async () => {
+    const { session } = makeSession();
+    const labels: Array<string | null> = [];
+    session.on("activity", (a: string | null) => labels.push(a));
+    await session.send("hi");
+    server.startTurn();
+    server.item("started", { type: "sleep", id: "z", durationMs: 600_000 });
+    expect(labels).toHaveLength(1);
+    expect(labels[0]).toMatch(/^sleeping until /);
+    session.abort();
+    expect(labels).toEqual([labels[0], null]);
+  });
+
+  it("gives a subagent sent more work after it ended a card of its own", async () => {
+    const { session, events } = makeSession();
+    await session.send("hi");
+    server.startTurn();
+    const activity = (kind: string) =>
+      server.item("started", {
+        type: "subAgentActivity",
+        id: kind,
+        kind,
+        agentThreadId: "thr_sub",
+        agentPath: "/root/helper",
+        model: kind === "started" ? "gpt-6.3-astra" : null,
+        reasoningEffort: kind === "started" ? "low" : null,
+      });
+    activity("started");
+    server.notify("thread/tokenUsage/updated", {
+      threadId: "thr_sub",
+      tokenUsage: usage(100, 120),
+    });
+    activity("completed");
+    activity("interacted");
+    server.item(
+      "started",
+      { type: "commandExecution", id: "x", command: "ls", commandActions: [] },
+      "thr_sub",
+    );
+    server.notify("thread/tokenUsage/updated", {
+      threadId: "thr_sub",
+      tokenUsage: usage(150, 160),
+    });
+    session.abort();
+    const starts = events.filter((e) => e.kind === "subagent_start").map((e) => e.subagent!);
+    expect(starts.map((c) => [c.taskId, c.description, c.agentType])).toEqual([
+      ["thr_sub", "helper", "gpt-6.3-astra · low"],
+      ["thr_sub#2", "helper", "gpt-6.3-astra · low"],
+    ]);
+    // The second card's calls are its own; the process's end stops it with
+    // what it had read.
+    const progress = events.filter((e) => e.kind === "subagent_progress");
+    expect(progress.map((e) => e.subagent!.taskId)).toEqual(["thr_sub#2"]);
+    const ends = events.filter((e) => e.kind === "subagent_done").map((e) => e.subagent!);
+    expect(ends.map((c) => [c.taskId, c.status, c.usage?.totalTokens, c.usage?.toolUses])).toEqual([
+      ["thr_sub", "completed", 120, 0],
+      ["thr_sub#2", "stopped", 160, 1],
+    ]);
+  });
+});
+
 describe("codex steering through the workspace", () => {
   const removed: string[] = [];
   function makeWorkspace() {

@@ -12,6 +12,7 @@ import {
   SessionState,
   fenced,
   formatToolUse,
+  formatClock,
 } from "./claude";
 import {
   AppServerClient,
@@ -34,6 +35,7 @@ import {
   codexFastTier,
   codexModelId,
   codexOffer,
+  codexWindows,
   defaultEffortForModel,
   type ModelOption,
 } from "../config/presets";
@@ -124,10 +126,9 @@ export class CodexSession extends EventEmitter {
   // is shown once.
   private warned = new Set<string>();
   // Subagent threads by id, as cards of the turn that spawned them.
-  private subagents = new Map<
-    string,
-    { description: string; startedAt: number; lastText: string; done: boolean }
-  >();
+  private subagents = new Map<string, SubagentCard>();
+  private activity: string | null = null;
+  private activityCall: string | null = null;
 
   constructor(config: SessionConfig) {
     super();
@@ -477,6 +478,7 @@ export class CodexSession extends EventEmitter {
     this.generation++;
     this.closeProcess();
     if (this.busy) this.endTurn();
+    this.setActivity(null);
   }
 
   private closeProcess(): void {
@@ -543,24 +545,48 @@ export class CodexSession extends EventEmitter {
       this.emit("event", { kind: "tool_result", content, toolUseId: id, isError: true });
     }
     this.openTools.clear();
+    this.setActivity(null);
+  }
+
+  // What the agent waits on right now (a sleep, its subagents), and the
+  // call that label is about.
+  private setActivity(activity: string | null, callId: string | null = null): void {
+    this.activityCall = callId;
+    if (activity === this.activity) return;
+    this.activity = activity;
+    this.emit("activity", activity);
   }
 
   // The process is gone, and the subagents it ran with it.
   private stopSubagents(): void {
-    for (const [taskId, card] of this.subagents) {
+    for (const card of this.subagents.values()) {
       if (card.done) continue;
-      card.done = true;
-      this.emit("event", {
-        kind: "subagent_done",
-        content: "",
-        subagent: {
-          taskId,
-          description: card.description,
-          status: "stopped",
-          durationMs: Date.now() - card.startedAt,
-        },
-      });
+      this.endCard(card, "stopped");
     }
+  }
+
+  private endCard(card: SubagentCard, status: "completed" | "stopped"): void {
+    card.done = true;
+    const durationMs = Date.now() - card.startedAt;
+    this.emit("event", {
+      kind: "subagent_done",
+      content: "",
+      subagent: {
+        taskId: card.taskId,
+        description: card.description,
+        status,
+        durationMs,
+        ...(card.lastText && { summary: card.lastText }),
+        ...(card.totalTokens > 0 && {
+          usage: {
+            totalTokens: card.totalTokens,
+            inputTokens: card.inputTokens,
+            toolUses: card.toolUses,
+            durationMs,
+          },
+        }),
+      },
+    });
   }
 
   private completeTurn(turn: CodexTurn): void {
@@ -764,37 +790,20 @@ export class CodexSession extends EventEmitter {
       case "reasoning":
         this.itemStartedAt.set(item.id, Date.now());
         break;
-      case "commandExecution":
-        this.toolUse(item, "Bash", `**Bash**\n${fenced(commandText(item), "bash")}`);
-        break;
-      case "fileChange":
-        this.toolUse(item, "Edit", `**Edit**\n${fenced(changeList(item.changes))}`);
-        break;
-      case "mcpToolCall":
-        this.toolUse(item, "MCP", `**MCP** \`${item.server}.${item.tool}\``);
-        break;
-      case "dynamicToolCall": {
-        const name = item.namespace === PANEL_NAMESPACE ? `mcp__panel__${item.tool}` : item.tool;
-        const input = (item.arguments ?? {}) as Record<string, unknown>;
-        this.toolUse(item, name, formatToolUse({ name, input }));
-        break;
-      }
-      case "webSearch":
-        this.toolUse(item, "WebSearch", `**WebSearch** ${item.query}`);
-        break;
-      case "imageView":
-        this.toolUse(item, "ViewImage", `**ViewImage** \`${item.path}\``);
-        break;
-      case "collabAgentToolCall":
-        this.toolUse(
-          item,
-          "Agent",
-          `**Agent** ${item.tool}${item.prompt ? `\n\n> ${item.prompt}` : ""}`,
-        );
-        break;
       case "subAgentActivity":
         this.subagentActivity(item);
         break;
+      default: {
+        const call = this.callStart(item);
+        if (call) this.toolUse(item, call.toolName, call.content);
+        if (item.type === "sleep") {
+          this.setActivity(`sleeping until ${formatClock(Date.now() + item.durationMs)}`, item.id);
+        } else if (item.type === "collabAgentToolCall" && item.tool === "wait") {
+          const names = this.agentNames(item.receiverThreadIds);
+          this.setActivity(`waiting on ${names.replace(/`/g, "") || "subagents"}`, item.id);
+        }
+        break;
+      }
     }
   }
 
@@ -807,99 +816,164 @@ export class CodexSession extends EventEmitter {
         break;
       }
       case "reasoning": {
-        const text = (item.summary.length ? item.summary : item.content).join("\n\n").trim();
-        const started = this.itemStartedAt.get(item.id);
-        if (text) {
-          this.emit("event", {
-            kind: "thinking",
-            content: text,
-            ...(started !== undefined && { durationMs: Date.now() - started }),
-          });
-        }
+        const thought = thinking(item, this.itemStartedAt.get(item.id));
+        if (thought) this.emit("event", thought);
         break;
       }
+      case "contextCompaction":
+        this.emit("event", { kind: "compact", content: "Context compacted" });
+        break;
+      default: {
+        const end = this.callEnd(item);
+        if (end) this.toolResult(item, end.content, end.isError, end.durationMs);
+        if (item.id === this.activityCall) this.setActivity(null);
+        break;
+      }
+    }
+  }
+
+  // A call's card as it starts, the same in the agent's thread and in a
+  // subagent's.
+  private callStart(item: ThreadItem): { toolName: string; content: string } | null {
+    switch (item.type) {
+      case "commandExecution":
+        return commandCard(item);
+      case "fileChange":
+        return { toolName: "Edit", content: `**Edit**\n${fenced(changeList(item.changes))}` };
+      case "mcpToolCall":
+        return { toolName: "MCP", content: `**MCP** \`${item.server}.${item.tool}\`` };
+      case "dynamicToolCall": {
+        const name = item.namespace === PANEL_NAMESPACE ? `mcp__panel__${item.tool}` : item.tool;
+        const input = (item.arguments ?? {}) as Record<string, unknown>;
+        return { toolName: name, content: formatToolUse({ name, input }) };
+      }
+      case "sleep":
+        return { toolName: "Sleep", content: `**Sleep** ${formatDuration(item.durationMs)}` };
+      case "webSearch":
+        return { toolName: "WebSearch", content: `**WebSearch** ${item.query}` };
+      case "imageView":
+        return { toolName: "ViewImage", content: `**ViewImage** \`${item.path}\`` };
+      case "collabAgentToolCall": {
+        const names = this.agentNames(item.receiverThreadIds);
+        if (item.tool === "wait") {
+          return { toolName: "Wait", content: `**Wait** for ${names || "subagents"}` };
+        }
+        const verb = item.tool.replace(/([A-Z])/g, " $1").toLowerCase();
+        return {
+          toolName: "Agent",
+          content: `**Agent** ${verb}${names && ` ${names}`}${item.prompt ? `\n\n> ${item.prompt}` : ""}`,
+        };
+      }
+      default:
+        return null;
+    }
+  }
+
+  private callEnd(
+    item: ThreadItem,
+  ): { content: string; isError?: boolean; durationMs?: number | null } | null {
+    switch (item.type) {
       case "commandExecution": {
         const exit = item.exitCode ?? 0;
         const status = exit === 0 ? "" : ` (exit code ${exit})`;
         const output = item.aggregatedOutput ?? "";
-        this.toolResult(
-          item,
-          `${output || (status ? "" : "(no output)")}${status}`,
-          false,
-          item.durationMs,
-        );
-        break;
+        return {
+          content: `${output || (status ? "" : "(no output)")}${status}`,
+          durationMs: item.durationMs,
+        };
       }
       case "fileChange":
-        this.toolResult(
-          item,
-          item.status === "completed" ? "applied" : item.status,
-          item.status !== "completed",
-        );
-        break;
+        return {
+          content: item.status === "completed" ? "applied" : item.status,
+          isError: item.status !== "completed",
+        };
       case "mcpToolCall":
-        this.toolResult(
-          item,
-          item.error
+        return {
+          content: item.error
             ? `Error: ${item.error.message}`
             : JSON.stringify(item.result?.structuredContent ?? item.result?.content ?? "done"),
-          !!item.error,
-          item.durationMs,
-        );
-        break;
-      case "dynamicToolCall": {
-        const text = (item.contentItems ?? []).map((c) => c.text ?? "").join("\n");
-        this.toolResult(item, text, item.success === false, item.durationMs);
-        break;
+          isError: !!item.error,
+          durationMs: item.durationMs,
+        };
+      case "dynamicToolCall":
+        return {
+          content: (item.contentItems ?? []).map((c) => c.text ?? "").join("\n"),
+          isError: item.success === false,
+          durationMs: item.durationMs,
+        };
+      case "collabAgentToolCall": {
+        const said = Object.entries(item.agentsStates ?? {})
+          .filter(([, st]) => st)
+          .map(([id, st]) => {
+            const name = this.agentNames([id]) || id;
+            return `${name}: ${st!.status}${st!.message ? `\n${st!.message}` : ""}`;
+          });
+        return { content: said.join("\n\n") || "done", isError: item.status === "failed" };
       }
+      case "sleep":
+        return { content: "", durationMs: item.durationMs };
       case "webSearch":
       case "imageView":
-      case "collabAgentToolCall":
-        this.toolResult(item, "done");
-        break;
-      case "contextCompaction":
-        this.emit("event", { kind: "compact", content: "Context compacted" });
-        break;
+        return { content: "done" };
+      default:
+        return null;
     }
   }
 
+  // The names of the subagents a call is about, as their cards show them.
+  private agentNames(threadIds: string[]): string {
+    return threadIds
+      .map((id) => this.subagents.get(id)?.description)
+      .filter(Boolean)
+      .map((d) => `\`${d}\``)
+      .join(", ");
+  }
+
   // A subagent's card: its spawn starts it, its end ends it, and its
-  // thread's items are the card's events. A subagent sent more work is the
-  // same card going on.
+  // thread's items are the card's events. A subagent sent more work after
+  // it ended gets a card of its own, as Claude shows an agent resumed.
   private subagentActivity(item: Extract<ThreadItem, { type: "subAgentActivity" }>): void {
-    const taskId = item.agentThreadId;
-    const description = item.agentPath.split("/").filter(Boolean).at(-1) ?? item.agentPath;
-    const known = this.subagents.get(taskId);
-    if (item.kind === "started" && !known) {
-      this.subagents.set(taskId, { description, startedAt: Date.now(), lastText: "", done: false });
+    const threadId = item.agentThreadId;
+    const known = this.subagents.get(threadId);
+    if ((item.kind === "started" || item.kind === "interacted") && (!known || known.done)) {
+      const description =
+        known?.description ?? item.agentPath.split("/").filter(Boolean).at(-1) ?? item.agentPath;
+      const agentType = item.model
+        ? `${item.model}${item.reasoningEffort ? ` · ${item.reasoningEffort}` : ""}`
+        : (known?.agentType ?? "subagent");
+      const round = (known?.round ?? 0) + 1;
+      const card: SubagentCard = {
+        taskId: round === 1 ? threadId : `${threadId}#${round}`,
+        round,
+        description,
+        agentType,
+        startedAt: Date.now(),
+        lastText: "",
+        done: false,
+        toolUses: 0,
+        inputTokens: 0,
+        totalTokens: 0,
+        startedItems: new Map(),
+      };
+      this.subagents.set(threadId, card);
       this.emit("event", {
         kind: "subagent_start",
         content: description,
         subagent: {
-          taskId,
+          taskId: card.taskId,
           description,
-          agentType: "subagent",
+          agentType,
           taskType: "local_agent",
           status: "running",
           events: [],
         },
       });
-    } else if ((item.kind === "completed" || item.kind === "interrupted") && known) {
-      known.done = true;
-      this.emit("event", {
-        kind: "subagent_done",
-        content: "",
-        subagent: {
-          taskId,
-          description,
-          status: item.kind === "completed" ? "completed" : "stopped",
-          durationMs: Date.now() - known.startedAt,
-          ...(known.lastText && { summary: known.lastText }),
-        },
-      });
+    } else if ((item.kind === "completed" || item.kind === "interrupted") && known && !known.done) {
+      this.endCard(known, item.kind === "completed" ? "completed" : "stopped");
     }
   }
 
+  // A subagent's thread, item by item, as the agent's own would show.
   private onSubagentNotification(
     threadId: string,
     method: string,
@@ -911,26 +985,45 @@ export class CodexSession extends EventEmitter {
       this.emit("event", {
         kind: "subagent_progress",
         content: "",
-        subagent: { taskId: threadId, description: "", _innerEvent: event },
+        subagent: { taskId: card.taskId, description: "", _innerEvent: event },
       });
+    if (method === "thread/tokenUsage/updated") {
+      const usage = (params.tokenUsage as ThreadTokenUsage | undefined)?.last;
+      if (usage) {
+        card.inputTokens += usage.inputTokens;
+        card.totalTokens = usage.totalTokens - usage.reasoningOutputTokens;
+      }
+      return;
+    }
     const item = params.item as ThreadItem | undefined;
-    if (method === "item/completed" && item?.type === "agentMessage" && item.text.trim()) {
-      card.lastText = item.text.trim();
-      inner({ kind: "text", content: card.lastText });
-    } else if (method === "item/started" && item?.type === "commandExecution") {
-      inner({
-        kind: "tool_use",
-        toolName: "Bash",
-        content: `**Bash**\n${fenced(commandText(item), "bash")}`,
-        toolUseId: item.id,
-        startedAt: Date.now(),
-      });
-    } else if (method === "item/completed" && item?.type === "commandExecution") {
-      inner({
-        kind: "tool_result",
-        content: item.aggregatedOutput || "(no output)",
-        toolUseId: item.id,
-      });
+    if (!item) return;
+    if (method === "item/started") {
+      card.startedItems.set(item.id, Date.now());
+      const call = this.callStart(item);
+      if (!call) return;
+      card.toolUses++;
+      inner({ kind: "tool_use", ...call, toolUseId: item.id, startedAt: Date.now() });
+    } else if (method === "item/completed") {
+      const started = card.startedItems.get(item.id);
+      card.startedItems.delete(item.id);
+      if (item.type === "agentMessage") {
+        if (!item.text.trim()) return;
+        card.lastText = item.text.trim();
+        inner({ kind: "text", content: card.lastText });
+      } else if (item.type === "reasoning") {
+        const thought = thinking(item, started);
+        if (thought) inner(thought);
+      } else {
+        const end = this.callEnd(item);
+        if (!end) return;
+        inner({
+          kind: "tool_result",
+          content: end.content,
+          toolUseId: item.id,
+          ...(end.isError && { isError: true }),
+          durationMs: end.durationMs ?? (started !== undefined ? Date.now() - started : undefined),
+        });
+      }
     }
   }
 
@@ -1021,6 +1114,66 @@ function windowType(w: RateLimitWindow): "five_hour" | "seven_day" {
 }
 
 // What the model ran, without the shell codex wraps it in.
+interface SubagentCard {
+  // The card's id: the thread's, then the thread's and its round for each
+  // card after the first.
+  taskId: string;
+  round: number;
+  description: string;
+  agentType: string;
+  startedAt: number;
+  lastText: string;
+  done: boolean;
+  toolUses: number;
+  // What all its model calls read, and the context of its last one.
+  inputTokens: number;
+  totalTokens: number;
+  startedItems: Map<string, number>;
+}
+
+// A reasoning item as a thought: its summary, else its raw content.
+function thinking(
+  item: Extract<ThreadItem, { type: "reasoning" }>,
+  started: number | undefined,
+): StreamEvent | null {
+  const text = (item.summary.length ? item.summary : item.content).join("\n\n").trim();
+  if (!text) return null;
+  return {
+    kind: "thinking",
+    content: text,
+    ...(started !== undefined && { durationMs: Date.now() - started }),
+  };
+}
+
+function formatDuration(ms: number): string {
+  const secs = Math.round(ms / 1000);
+  if (secs < 60) return `${secs}s`;
+  const m = Math.floor(secs / 60);
+  return secs % 60 ? `${m}m ${secs % 60}s` : `${m}m`;
+}
+
+// A command codex itself reads as a single file read, search or listing
+// is shown as Claude shows that tool, the command beneath it.
+function commandCard(item: Extract<ThreadItem, { type: "commandExecution" }>): {
+  toolName: string;
+  content: string;
+} {
+  const cmd = fenced(commandText(item), "bash");
+  const actions = item.commandActions ?? [];
+  const [a] = actions;
+  if (actions.length === 1 && a.type === "read" && a.path) {
+    return { toolName: "Read", content: `**Read** \`${a.path}\`\n${cmd}` };
+  }
+  if (actions.length === 1 && a.type === "search" && a.query) {
+    const where = a.path ? ` in \`${a.path}\`` : "";
+    return { toolName: "Grep", content: `**Grep** \`${a.query}\`${where}\n${cmd}` };
+  }
+  if (actions.length === 1 && a.type === "listFiles") {
+    return { toolName: "Glob", content: `**Glob** \`${a.path ?? "."}\`\n${cmd}` };
+  }
+  return { toolName: "Bash", content: `**Bash**\n${cmd}` };
+}
+
 function commandText(item: Extract<ThreadItem, { type: "commandExecution" }>): string {
   const actions = item.commandActions ?? [];
   if (actions.length === 1) return actions[0].command;
@@ -1064,7 +1217,15 @@ export async function readCodexModels(
       all.push(...page.data);
       cursor = page.nextCursor ?? null;
     } while (cursor);
-    return codexOffer(all);
+    let windows = {};
+    try {
+      windows = codexWindows(
+        JSON.parse(fs.readFileSync(path.join(home, "models_cache.json"), "utf-8")),
+      );
+    } catch {
+      // No cache yet: no window is known, and no 1M variant offered.
+    }
+    return codexOffer(all, windows);
   };
   try {
     return await Promise.race([read(), timeout]);
