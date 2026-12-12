@@ -604,6 +604,40 @@ describe("agent avatars", () => {
   });
 });
 
+describe("a failed turn", () => {
+  const failed = (id: string): Message => ({
+    ...settled(9),
+    id,
+    content: "",
+    status: "error",
+    events: [{ kind: "error", content: "[Codex error] thread t already has an active writer" }],
+  });
+  const retry = (id: string) => document.querySelector(`#msg-${id} .turn-retry`);
+
+  it("offers a retry on the agent's latest reply, and sends it for that reply", () => {
+    const sock = boot([settled(1), failed("f1")]);
+    fireEvent.click(retry("f1")!);
+    expect(sock.frames().at(-1)).toEqual({
+      type: "retry_turn",
+      workspaceId: "w1",
+      agentId: "a1",
+      messageId: "f1",
+    });
+    expect(retry("s1")).toBeNull();
+  });
+
+  it("offers none for an older failure, nor while the agent runs", () => {
+    const sock = boot([failed("f1"), settled(2)]);
+    expect(retry("f1")).toBeNull();
+    sock.receive({ type: "workspace_messages", workspaceId: "w1", messages: [failed("f2")] });
+    frame();
+    expect(retry("f2")).not.toBeNull();
+    sock.receive({ type: "agent_busy", workspaceId: "w1", agentId: "a1" });
+    frame();
+    expect(retry("f2")).toBeNull();
+  });
+});
+
 describe("the sidebar drawer", () => {
   it("takes the second tap of a double tap on a session as it closes", () => {
     boot([settled(1)], { others: ["w2"] });

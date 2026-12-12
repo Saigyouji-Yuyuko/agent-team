@@ -1226,6 +1226,11 @@ export function useServer() {
         send({ type: "cancel_queued", workspaceId: wsId, messageId }),
       [send],
     ),
+    retryTurn: useCallback(
+      (wsId: string, agentId: string, messageId: string) =>
+        send({ type: "retry_turn", workspaceId: wsId, agentId, messageId }),
+      [send],
+    ),
     searchServer: useCallback((query: string) => send({ type: "search", query }), [send]),
     searchResults,
     listDirs: useCallback((prefix: string) => send({ type: "list_dirs", prefix }), [send]),

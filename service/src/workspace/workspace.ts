@@ -1599,6 +1599,34 @@ export class Workspace {
     return true;
   }
 
+  // The user retries a turn that ended in an error, from its reply: the
+  // agent's latest, while nothing runs or holds it. The prompt goes again
+  // when the model saw none of it (a thread another codex holds, a failed
+  // start), else the agent carries on; the replies go on under the same
+  // message. A refusal says why.
+  retryTurn(agentId: string, messageId: string): string | null {
+    const entry = this.agents.get(agentId);
+    if (!entry || this.disposed || this.isArchived || !this.messagesLoaded) {
+      return "Nothing to retry";
+    }
+    const latest = [...this.messages].reverse().find((m) => m.agentId === agentId);
+    if (latest?.id !== messageId || latest.status !== "error") {
+      return "Only the latest failed turn can be retried";
+    }
+    if (entry.session.isRunning || this.held(entry)) return `${entry.info.name} is busy`;
+    if (entry.input) delete entry.input.stopped;
+    // lastPrompt is not saved: after a restart the message's own text stands in.
+    const input = this.messages.find((m) => m.id === entry.input?.id);
+    const prompt = answered(latest)
+      ? "[From the panel] Your last turn ended with an error. Carry on where you left off."
+      : (entry.lastPrompt ??
+        (input
+          ? `[From the panel] Your last turn failed before it reached you. The message it was on:\n\n${input.content}`
+          : "[From the panel] Your last turn failed before it reached you. Carry on where you left off."));
+    void this.dispatchPrompt(entry, prompt);
+    return null;
+  }
+
   // Hold an agent's queue until `until`; with `retry`, a rate-limit backoff
   // that only retryLast ends.
   pauseAgent(agentId: string, until: number, retry = false): void {

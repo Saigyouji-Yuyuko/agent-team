@@ -976,6 +976,7 @@ export const MessageItem = memo(function MessageItem({
   onLoadSubagentEvents,
   onCancelSubagent,
   onCancelQueued,
+  onRetry,
   onLoadDetails,
   onOpenWorkspace,
 }: {
@@ -992,6 +993,8 @@ export const MessageItem = memo(function MessageItem({
   onLoadSubagentEvents?: (messageId: string, taskId: string) => void;
   onCancelSubagent?: (agentId: string, taskId: string) => void;
   onCancelQueued?: (messageId: string) => void;
+  // Set on the latest reply of an idle agent when its turn failed.
+  onRetry?: (agentId: string, messageId: string) => void;
   onLoadDetails?: (messageId: string) => void;
 }) {
   const handleLoadEvents = useCallback(
@@ -1319,6 +1322,15 @@ export const MessageItem = memo(function MessageItem({
               !activity &&
               (msg.content || detailEvents.length > 0) &&
               !workInFlight(detailEvents) && <WaitingIndicator progress={progressOf(msg)} />}
+            {onRetry && agentId && (
+              <button
+                className="turn-retry"
+                title="Send this turn again"
+                onClick={() => onRetry(agentId, msg.id)}
+              >
+                ↻ Retry
+              </button>
+            )}
           </div>
         </div>
       </TurnRunningContext.Provider>

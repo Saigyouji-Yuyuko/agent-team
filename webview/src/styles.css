@@ -2575,6 +2575,21 @@ button.action-target:hover {
 .queued-cancel:hover {
   color: var(--error);
 }
+.turn-retry {
+  margin-top: 6px;
+  padding: 2px 10px;
+  background: none;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: var(--fs-meta);
+  cursor: pointer;
+}
+.turn-retry:hover {
+  border-color: var(--accent);
+  color: var(--accent-hover);
+}
 
 /* ---- Dialogs ------------------------------------------------------------ */
 

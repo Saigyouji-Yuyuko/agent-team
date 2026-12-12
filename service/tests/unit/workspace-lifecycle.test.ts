@@ -628,3 +628,83 @@ describe("Workspace wake-ups", () => {
     expect(session.sent).toEqual(["first", "first", "Check the runs."]);
   });
 });
+
+describe("Retrying a failed turn", () => {
+  const ERROR = "[Codex error] thread t-1 already has an active writer";
+  const fail = async (s: FakeSession, text?: string) => {
+    if (text) s.emit("event", { kind: "text_delta", content: text });
+    s.isRunning = false;
+    s.emit("event", { kind: "error", content: ERROR });
+    await tick();
+  };
+  const lastReply = (ws: Workspace) => ws.messages.filter((m) => m.kind === "agent").at(-1)!;
+
+  it("sends the prompt again when the model saw none of it, the replies under the same message", async () => {
+    const { ws, agent, session } = makeWorkspace();
+    await ws.sendMessage("review this");
+    await fail(session);
+    const failed = lastReply(ws);
+    expect(failed.status).toBe("error");
+
+    expect(ws.retryTurn(agent.id, failed.id)).toBeNull();
+    expect(session.sent).toEqual(["review this", "review this"]);
+    expect(ws.messages.filter((m) => m.kind === "user").map((m) => m.content)).toEqual([
+      "review this",
+    ]);
+    const go = ws.messages.find((m) => m.kind === "user")!;
+    expect(ws.getState().agents[0].input).toEqual({
+      id: go.id,
+      replies: [failed.id, lastReply(ws).id],
+    });
+    ws.dispose();
+  });
+
+  it("after a restart, passes the message the turn was on, its prompt no longer known", async () => {
+    const { ws, session } = makeWorkspace();
+    await ws.sendMessage("review this");
+    await fail(session);
+    const state = ws.getState();
+    ws.dispose();
+    const host = new FakeHost();
+    const registry = new HostRegistry();
+    registry.register(host);
+    const back = Workspace.fromState(JSON.parse(JSON.stringify(state)) as WorkspaceState, registry);
+    const id = state.agents[0].id;
+    expect(back.retryTurn(id, lastReply(back).id)).toBeNull();
+    const sent = host.sessions.get(id)!.sent;
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatch(/failed before it reached you[\s\S]*review this$/);
+    back.dispose();
+  });
+
+  it("has the agent carry on when the turn failed after the model answered", async () => {
+    const { ws, agent, session } = makeWorkspace();
+    await ws.sendMessage("review this");
+    await fail(session, "Looking at it");
+    expect(ws.retryTurn(agent.id, lastReply(ws).id)).toBeNull();
+    expect(session.sent[1]).toContain("Carry on where you left off");
+    ws.dispose();
+  });
+
+  it("refuses a turn that is not the agent's latest, one that did not fail, and a busy agent", async () => {
+    const { ws, agent, session } = makeWorkspace();
+    await ws.sendMessage("first");
+    await fail(session);
+    const failed = lastReply(ws);
+    expect(ws.retryTurn(agent.id, failed.id)).toBeNull();
+    expect(ws.retryTurn(agent.id, lastReply(ws).id)).toMatch(/latest failed turn/);
+    expect(ws.retryTurn(agent.id, failed.id)).toMatch(/latest failed turn/);
+    session.isRunning = false;
+    session.emit("event", { kind: "result", content: "" });
+    await tick();
+    expect(ws.retryTurn(agent.id, lastReply(ws).id)).toMatch(/latest failed turn/);
+
+    await ws.sendMessage("second");
+    await fail(session);
+    const again = lastReply(ws);
+    session.isRunning = true;
+    expect(ws.retryTurn(agent.id, again.id)).toMatch(/busy/);
+    expect(session.sent).toEqual(["first", "first", "second"]);
+    ws.dispose();
+  });
+});

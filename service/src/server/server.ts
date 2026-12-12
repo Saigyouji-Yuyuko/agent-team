@@ -650,6 +650,15 @@ export class Server {
         return;
       }
 
+      case "retry_turn": {
+        const workspace = this.workspaces.get(msg.workspaceId as string);
+        if (!workspace || !this.ensureLoaded(workspace)) return;
+        const refused = workspace.retryTurn(msg.agentId as string, msg.messageId as string);
+        if (refused) this.sendJson(ws, { type: "error", message: refused });
+        else this.persistWorkspace(workspace.id);
+        return;
+      }
+
       case "debug_rate_limit": {
         if (process.env.AGENT_TEAM_DEBUG !== "1") return;
         const workspace = this.workspaces.get(msg.workspaceId as string);

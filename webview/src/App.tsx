@@ -115,6 +115,7 @@ export function App() {
     loadSubagentEvents,
     cancelSubagent,
     cancelQueued,
+    retryTurn,
     accounts,
     defaultAccount,
     setDefaultAccount,
@@ -596,6 +597,13 @@ export function App() {
       if (ws) cancelQueued(ws.id, messageId);
     },
     [cancelQueued],
+  );
+  const onRetryTurn = useCallback(
+    (agentId: string, messageId: string) => {
+      const ws = activeWsRef.current;
+      if (ws) retryTurn(ws.id, agentId, messageId);
+    },
+    [retryTurn],
   );
   const onLoadDetails = useCallback(
     (messageId: string) => {
@@ -1485,6 +1493,8 @@ export function App() {
                         </div>
                       );
                     }
+                    const lastReplyOf = new Map<string, string>();
+                    for (const m of msgs) if (m.agentId) lastReplyOf.set(m.agentId, m.id);
                     return (
                       <>
                         <HistoryHint
@@ -1494,6 +1504,11 @@ export function App() {
                           count={total}
                         />
                         {msgs.map((msg, i) => {
+                          const retryable =
+                            msg.status === "error" &&
+                            !!msg.agentId &&
+                            msg.id === lastReplyOf.get(msg.agentId) &&
+                            !activeWs.agents.find((a) => a.id === msg.agentId)?.busy;
                           const prev = i > 0 ? msgs[i - 1] : null;
                           const compact =
                             !!prev &&
@@ -1515,6 +1530,7 @@ export function App() {
                               onCancelSubagent={onCancelSubagent}
                               onCancelQueued={onCancelQueued}
                               onLoadDetails={onLoadDetails}
+                              onRetry={retryable ? onRetryTurn : undefined}
                               onOpenWorkspace={openWorkspace}
                             />
                           );
