@@ -444,12 +444,32 @@ describe("server websocket", () => {
     expect((on.projectLink as Record<string, unknown>).unreported).toBeUndefined();
     ws.send(JSON.stringify({ type: "set_reporting", workspaceId: lead.id, reports: false }));
     expect((await next("error")).message).toMatch(/report to its lead/);
-    // A name given for the project is the project's only when it brings one.
+    // A new name in a folder that has a project: a second project there,
+    // with its own lead.
     ws.send(
       JSON.stringify({ type: "create_workspace", name: "second", path: folder, projectName: "X" }),
     );
+    const xLead = (await next("workspace_created")).workspace as Record<string, unknown>;
+    let x: Record<string, unknown>;
+    do x = (await next("project_updated")).project as Record<string, unknown>;
+    while (x.name !== "X");
     const second = (await next("workspace_created")).workspace as Record<string, unknown>;
-    expect(second).toMatchObject({ projectLink: { projectId: project.id, role: "worker" } });
+    expect(xLead).toMatchObject({ name: "X · lead", cwd: folder, projectLink: { role: "lead" } });
+    expect(x).toMatchObject({ name: "X", root: folder });
+    expect(second).toMatchObject({ projectLink: { projectId: x.id, role: "worker" } });
+    // Two there: a workspace names the one it joins.
+    ws.send(JSON.stringify({ type: "create_workspace", name: "third", path: folder }));
+    expect((await next("error")).message).toMatch(/several projects \("fresh", "X"\): pick one/);
+    ws.send(
+      JSON.stringify({
+        type: "create_workspace",
+        name: "third",
+        path: folder,
+        projectId: project.id,
+      }),
+    );
+    const third = (await next("workspace_created")).workspace as Record<string, unknown>;
+    expect(third).toMatchObject({ projectLink: { projectId: project.id, role: "worker" } });
     const other = path.join(base, "other");
     fs.mkdirSync(other, { recursive: true });
     ws.send(

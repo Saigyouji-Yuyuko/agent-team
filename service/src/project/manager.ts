@@ -191,8 +191,12 @@ export class ProjectManager {
     if (!this.workerModels().includes(model)) {
       throw new Error(`Unknown model for a lead: ${model}`);
     }
-    const taken = this.store.list().find((p) => p.root === root);
-    if (taken) throw new Error(`${root} is already the project "${taken.name}"`);
+    // Several projects may share a folder (each its own direction, lead,
+    // board and notes); their names tell them apart there.
+    const taken = this.store
+      .list()
+      .find((p) => p.root === root && p.name.toLowerCase() === name.toLowerCase());
+    if (taken) throw new Error(`${root} already has a project "${taken.name}"`);
     const project = this.store.create(name, root);
     let lead: Workspace | undefined;
     try {
@@ -215,15 +219,37 @@ export class ProjectManager {
     return project;
   }
 
-  // Every folder is part of a project, the one of its repository (a git
-  // worktree's is the checkout it was added to); the first workspace there
-  // brings the project and its lead into being, named `name` or after the
+  // The project a workspace in `cwd` joins: the one asked for by id; else
+  // the one of that name in its repository (a git worktree's is the checkout
+  // it was added to), brought into being with its lead if there is none;
+  // else the repository's only project, or its first one (`pick: "oldest"`)
+  // when several share it, unless the caller must choose (`pick: "ask"`).
+  // The first workspace in a folder brings its project, named after the
   // folder. The lead runs nothing until it is written to.
-  ensureFor(cwd: string, name?: string): Project {
-    const root = repositoryRoot(cwd);
-    const project =
-      this.store.list().find((p) => p.root === root) ??
-      this.create(name?.trim() || path.basename(root) || root, root);
+  ensureFor(
+    cwd: string,
+    opts: { name?: string; projectId?: string; pick?: "oldest" | "ask" } = {},
+  ): Project {
+    let project: Project;
+    if (opts.projectId) {
+      project = this.require(opts.projectId);
+    } else {
+      const root = repositoryRoot(cwd);
+      const here = this.store
+        .list()
+        .filter((p) => p.root === root)
+        .sort((a, b) => a.createdAt - b.createdAt);
+      const name = opts.name?.trim();
+      if (name) {
+        project =
+          here.find((p) => p.name.toLowerCase() === name.toLowerCase()) ?? this.create(name, root);
+      } else if (here.length > 1 && opts.pick === "ask") {
+        const names = here.map((p) => `"${p.name}"`).join(", ");
+        throw new Error(`${root} has several projects (${names}): pick one`);
+      } else {
+        project = here[0] ?? this.create(path.basename(root) || root, root);
+      }
+    }
     // Work there again brings an archived project back.
     if (project.archivedAt) this.setArchived(project.id, false);
     return project;
@@ -243,7 +269,10 @@ export class ProjectManager {
       byRoot.set(root, [...(byRoot.get(root) ?? []), w]);
     }
     for (const [root, list] of byRoot) {
-      let project = this.store.list().find((p) => p.root === root);
+      let project = this.store
+        .list()
+        .filter((p) => p.root === root)
+        .sort((a, b) => a.createdAt - b.createdAt)[0];
       if (!project) {
         project = this.create(path.basename(root) || root, root);
         if (list.every((w) => w.isArchived)) this.setArchived(project.id, true);
@@ -885,15 +914,19 @@ export class ProjectManager {
     const sessions = this.workers(projectId);
     for (const wt of await gitWorktrees(project.root)) {
       const git = await gitStatus(wt);
-      // Which live sessions work there: a worktree no one uses can be reused.
-      const users = this.members(projectId).filter((w) => !w.isArchived && w.cwd === wt);
+      // Which live sessions work there, another project's sharing the folder
+      // included: a worktree no one uses can be reused.
+      const users = [...this.host.workspaces()].filter((w) => !w.isArchived && w.cwd === wt);
+      const whose = (w: Workspace) => {
+        const other = w.projectLink && w.projectLink.projectId !== projectId;
+        if (other) {
+          const name = this.store.get(w.projectLink!.projectId)?.name ?? "another project";
+          return `, project "${name}"'s: not yours to reuse`;
+        }
+        return w.projectLink?.unreported ? ", the user's own: not yours to reuse" : "";
+      };
       const use = users.length
-        ? `in use by ${users
-            .map(
-              (w) =>
-                `${w.id} (${sessionState(w)}${w.projectLink?.unreported ? ", the user's own: not yours to reuse" : ""})`,
-            )
-            .join(", ")}`
+        ? `in use by ${users.map((w) => `${w.id} (${sessionState(w)}${whose(w)})`).join(", ")}`
         : "free";
       out.push(
         git

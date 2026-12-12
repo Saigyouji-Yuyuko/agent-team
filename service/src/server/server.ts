@@ -444,6 +444,7 @@ export class Server {
           msg.path as string,
           msg.hostId as string | undefined,
           msg.projectName as string | undefined,
+          msg.projectId as string | undefined,
         );
         return;
 
@@ -709,16 +710,22 @@ export class Server {
     pathInput: string,
     hostId?: string,
     projectName?: string,
+    projectId?: string,
   ): void {
     const cwd = resolveWorkspacePath(pathInput ?? "");
     if (!cwd) {
       this.sendJson(ws, { type: "error", message: `Not a directory: ${pathInput}` });
       return;
     }
-    // A workspace is a session of its folder's project (made, with its lead,
-    // if the folder has none yet).
+    // A workspace is a session of the project picked for it, or of its
+    // folder's (made, with its lead, if the folder has none yet, or a name
+    // is given for a new one there).
     this.projectAction(ws, () => {
-      const project = this.projects.ensureFor(cwd, projectName);
+      const project = this.projects.ensureFor(cwd, {
+        name: typeof projectName === "string" ? projectName : undefined,
+        projectId: typeof projectId === "string" && projectId ? projectId : undefined,
+        pick: "ask",
+      });
       this.makeWorkspace(name, cwd, hostId, {
         projectId: project.id,
         role: "worker",

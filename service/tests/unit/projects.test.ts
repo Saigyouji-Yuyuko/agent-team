@@ -842,6 +842,12 @@ describe("ProjectManager", () => {
     expect(
       (await call(lead, "project_status")).split("\n").find((l) => l.startsWith(`- ${used} `)),
     ).toContain("the user's own: not yours to reuse");
+    // Another project in the same folder: its session's worktree is not free.
+    const kvweb = create("kvweb");
+    await call(kvweb.lead, "start_session", { title: "k", cwd: free, task: "t" });
+    expect(
+      (await call(lead, "project_status")).split("\n").find((l) => l.startsWith(`- ${free} `)),
+    ).toContain(`project "kvweb"'s: not yours to reuse`);
   });
 
   it("lets leads message each other without waiting", async () => {

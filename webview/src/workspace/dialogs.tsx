@@ -244,6 +244,11 @@ export function AddAgentDialog({
 // project (the server brings the project and its lead the first time). The
 // path field completes directories live against the server (shell-style
 // tab completion).
+export type WorkspaceProject = { id: string } | { name: string };
+
+// No project id looks like it (theirs are proj-…).
+const NEW_PROJECT = "__new__";
+
 export function CreateWorkspaceDialog({
   hosts,
   onClose,
@@ -251,20 +256,27 @@ export function CreateWorkspaceDialog({
   onListDirs,
   dirSuggestions,
   initialPath,
+  initialProjectId,
   projectFolders = [],
 }: {
   hosts: HostInfo[];
   onClose: () => void;
-  onCreate: (name: string, path: string, hostId?: string, projectName?: string) => void;
+  // project: an existing one to join ({ id }), or a new one ({ name });
+  // none, the folder's own.
+  onCreate: (name: string, path: string, hostId?: string, project?: WorkspaceProject) => void;
   onListDirs: (prefix: string) => void;
   dirSuggestions: { prefix: string; dirs: string[] };
   initialPath?: string;
-  // Where the projects work (their repositories and worktrees): a folder
-  // outside them all starts a project, which can be named here.
-  projectFolders?: string[];
+  // The project the dialog was opened from (a group's "+").
+  initialProjectId?: string;
+  // Where each project works (its folder, its sessions' folders): a folder
+  // in none starts a project, named here; one in some joins the one picked,
+  // or starts another there.
+  projectFolders?: Array<{ folder: string; project: { id: string; name: string } }>;
 }) {
   const [name, setName] = useState("");
   const [projectName, setProjectName] = useState("");
+  const [picked, setPicked] = useState(initialProjectId ?? "");
   const [dirPath, setDirPath] = useState(initialPath ?? "~/");
   const [suggestOpen, setSuggestOpen] = useState(false);
   const [suggestIdx, setSuggestIdx] = useState(0);
@@ -324,20 +336,37 @@ export function CreateWorkspaceDialog({
     suggestOpen && suggestions.length > 0 ? setSuggestOpen(false) : onClose(),
   );
 
-  const canSubmit = dirPath.trim().length > 0;
   const defaultName = dirPath.split("/").filter(Boolean).pop() ?? "";
   const folder = dirPath.trim().replace(/\/+$/, "");
-  const newProject =
-    defaultName !== "" &&
-    defaultName !== "~" &&
-    !projectFolders.some((f) => folder === f || folder.startsWith(`${f}/`));
+  // The projects working where the folder is, each once.
+  const here = [
+    ...new Map(
+      projectFolders
+        .filter((f) => folder === f.folder || folder.startsWith(`${f.folder}/`))
+        .map((f) => [f.project.id, f.project]),
+    ).values(),
+  ];
+  const outside = defaultName !== "" && defaultName !== "~" && here.length === 0;
+  const choice =
+    picked === NEW_PROJECT || here.some((p) => p.id === picked)
+      ? picked
+      : (here[0]?.id ?? NEW_PROJECT);
+  // Another project beside those there: it needs a name of its own.
+  const another = here.length > 0 && choice === NEW_PROJECT;
+  const canSubmit = dirPath.trim().length > 0 && (!another || projectName.trim().length > 0);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSubmit) return;
     const finalName = (name.trim() || defaultName || "workspace").trim();
-    const project = newProject ? projectName.trim() : "";
-    onCreate(finalName, dirPath.trim(), hostId || undefined, project || undefined);
+    const newName = projectName.trim();
+    const project: WorkspaceProject | undefined =
+      here.length && choice !== NEW_PROJECT
+        ? { id: choice }
+        : (outside || another) && newName
+          ? { name: newName }
+          : undefined;
+    onCreate(finalName, dirPath.trim(), hostId || undefined, project);
     onClose();
   };
 
@@ -394,13 +423,26 @@ export function CreateWorkspaceDialog({
             </div>
           )}
         </label>
-        {newProject && (
+        {here.length > 0 && (
           <label className="dialog-field">
             <span>Project</span>
+            <select value={choice} onChange={(e) => setPicked(e.target.value)}>
+              {here.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+              <option value={NEW_PROJECT}>New project here…</option>
+            </select>
+          </label>
+        )}
+        {(outside || another) && (
+          <label className="dialog-field">
+            <span>{another ? "Project name" : "Project"}</span>
             <input
               value={projectName}
               onChange={(e) => setProjectName(e.target.value)}
-              placeholder={defaultName}
+              placeholder={another ? "e.g. kvweb" : defaultName}
             />
           </label>
         )}

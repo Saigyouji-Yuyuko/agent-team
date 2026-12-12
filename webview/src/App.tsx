@@ -304,6 +304,7 @@ export function App() {
   const prevWsIdRef = useRef<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
   const [createInPath, setCreateInPath] = useState<string | undefined>(undefined);
+  const [createInProject, setCreateInProject] = useState<string | undefined>(undefined);
   // The workspace the Add Agent dialog is open for.
   const [addAgentFor, setAddAgentFor] = useState<string | null>(null);
   // The side panel open beside the chat: pinned (the chat makes room),
@@ -414,13 +415,16 @@ export function App() {
     [],
   );
   useEffect(() => installMacTextKeys(), []);
-  const projectFolders = useMemo(
-    () => [
-      ...projects.map((p) => p.root),
-      ...workspaces.filter((w) => w.projectLink).map((w) => w.cwd),
-    ],
-    [projects, workspaces],
-  );
+  const projectFolders = useMemo(() => {
+    const byId = new Map(projects.map((p) => [p.id, p]));
+    return [
+      ...projects.map((p) => ({ folder: p.root, project: p })),
+      ...workspaces.flatMap((w) => {
+        const project = w.projectLink && byId.get(w.projectLink.projectId);
+        return project ? [{ folder: w.cwd, project }] : [];
+      }),
+    ];
+  }, [projects, workspaces]);
   const draggingRef = useRef(false);
 
   const sortedWorkspaces = useMemo(
@@ -686,10 +690,12 @@ export function App() {
   );
   const onCreateWorkspace = useCallback(() => {
     setCreateInPath(undefined);
+    setCreateInProject(undefined);
     setShowCreate(true);
   }, []);
-  const onCreateWorkspaceIn = useCallback((cwd: string) => {
+  const onCreateWorkspaceIn = useCallback((cwd: string, projectId?: string) => {
     setCreateInPath(cwd);
+    setCreateInProject(projectId);
     setShowCreate(true);
   }, []);
   const onReplayDemo = useCallback(() => {
@@ -1790,6 +1796,7 @@ export function App() {
             onListDirs={listDirs}
             dirSuggestions={dirSuggestions}
             initialPath={createInPath}
+            initialProjectId={createInProject}
             projectFolders={projectFolders}
           />
         )}

@@ -276,28 +276,74 @@ describe("CreateWorkspaceDialog", () => {
     expect(onCreate).toHaveBeenCalledWith("clice", "/home/ykiko/clice", "local", undefined);
   });
 
-  it("names the project a folder outside every project starts, and only that", () => {
+  const clice = { id: "p1", name: "clice" };
+  const kvweb = { id: "p2", name: "kvweb" };
+  const folders = [
+    { folder: "/repo/clice", project: clice },
+    { folder: "/wt/clice-x", project: clice },
+    { folder: "/repo/clice", project: kvweb },
+  ];
+
+  it("names the project a folder outside every project starts", () => {
     const onCreate = vi.fn();
-    const { getByPlaceholderText, queryByLabelText, getByLabelText, getByText } = render(
+    const { getByPlaceholderText, getByLabelText, getByText } = render(
       <CreateWorkspaceDialog
         hosts={hosts}
         onClose={() => {}}
         onCreate={onCreate}
         onListDirs={() => {}}
         dirSuggestions={{ prefix: "", dirs: [] }}
-        projectFolders={["/repo/clice", "/wt/clice-x"]}
+        projectFolders={folders}
       />,
     );
     const pathInput = getByPlaceholderText("~/workspace/...");
-    for (const known of ["/repo/clice", "/repo/clice/src/", "/wt/clice-x"]) {
-      fireEvent.change(pathInput, { target: { value: known } });
-      expect(queryByLabelText("Project")).toBeNull();
-    }
     fireEvent.change(pathInput, { target: { value: "/repo/clice2" } });
     expect((getByLabelText("Project") as HTMLInputElement).placeholder).toBe("clice2");
     fireEvent.change(getByLabelText("Project"), { target: { value: " Clice Two " } });
     fireEvent.click(getByText("Create"));
-    expect(onCreate).toHaveBeenCalledWith("clice2", "/repo/clice2", "local", "Clice Two");
+    expect(onCreate).toHaveBeenCalledWith("clice2", "/repo/clice2", "local", {
+      name: "Clice Two",
+    });
+  });
+
+  it("picks among the projects working where the folder is, or starts another there", () => {
+    const onCreate = vi.fn();
+    const { getByPlaceholderText, getByLabelText, queryByLabelText, getByText } = render(
+      <CreateWorkspaceDialog
+        hosts={hosts}
+        onClose={() => {}}
+        onCreate={onCreate}
+        onListDirs={() => {}}
+        dirSuggestions={{ prefix: "", dirs: [] }}
+        projectFolders={folders}
+        initialProjectId="p2"
+      />,
+    );
+    const pathInput = getByPlaceholderText("~/workspace/...");
+    fireEvent.change(pathInput, { target: { value: "/wt/clice-x" } });
+    const select = () => getByLabelText("Project") as HTMLSelectElement;
+    expect([...select().options].map((o) => o.textContent)).toEqual(["clice", "New project here…"]);
+    fireEvent.change(pathInput, { target: { value: "/repo/clice/src/" } });
+    expect([...select().options].map((o) => o.textContent)).toEqual([
+      "clice",
+      "kvweb",
+      "New project here…",
+    ]);
+    expect(select().value).toBe("p2");
+    expect(queryByLabelText("Project name")).toBeNull();
+    fireEvent.click(getByText("Create"));
+    expect(onCreate).toHaveBeenLastCalledWith("src", "/repo/clice/src/", "local", { id: "p2" });
+
+    // Another project there wants a name before it can be made.
+    fireEvent.change(select(), { target: { value: select().options[2].value } });
+    const create = getByText("Create") as HTMLButtonElement;
+    expect(create.disabled).toBe(true);
+    fireEvent.change(getByLabelText("Project name"), { target: { value: " leveldb " } });
+    expect(create.disabled).toBe(false);
+    fireEvent.click(create);
+    expect(onCreate).toHaveBeenLastCalledWith("src", "/repo/clice/src/", "local", {
+      name: "leveldb",
+    });
   });
 
   it("closes the suggestion list when the path input loses focus (mobile has no Esc)", () => {

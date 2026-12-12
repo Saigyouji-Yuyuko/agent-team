@@ -54,7 +54,7 @@ describe("a folder's project", () => {
     expect(manager.ensureFor(repo).id).toBe(project.id);
     expect(manager.ensureFor(path.join(base, "clice-fix")).id).toBe(project.id);
     expect(manager.list()).toHaveLength(1);
-    expect(() => manager.create("again", repo)).toThrow(`${repo} is already the project "clice"`);
+    expect(() => manager.create("Clice", repo)).toThrow(`${repo} already has a project "clice"`);
 
     // Outside git a folder is its own repository.
     const notes = path.join(base, "notes");
@@ -66,9 +66,30 @@ describe("a folder's project", () => {
     const { manager, base } = setup();
     const [named, plain] = ["clice3", "plain"].map((d) => path.join(base, d));
     for (const d of [named, plain]) fs.mkdirSync(d);
-    expect(manager.ensureFor(named, " Clice ").name).toBe("Clice");
-    expect(manager.ensureFor(named, "Other").name).toBe("Clice");
-    expect(manager.ensureFor(plain, " ").name).toBe("plain");
+    expect(manager.ensureFor(named, { name: " Clice " }).name).toBe("Clice");
+    expect(manager.ensureFor(plain, { name: " " }).name).toBe("plain");
+  });
+
+  it("keeps several projects in one folder, each with its own lead, apart by name", () => {
+    const { manager, base, workspaces } = setup();
+    const mono = path.join(base, "mono");
+    fs.mkdirSync(mono);
+    const leveldb = manager.ensureFor(mono, { name: "leveldb" });
+    const kvweb = manager.ensureFor(mono, { name: "kvweb" });
+    expect(kvweb.root).toBe(mono);
+    expect(kvweb.id).not.toBe(leveldb.id);
+    expect(kvweb.leadWorkspaceId).not.toBe(leveldb.leadWorkspaceId);
+    expect(workspaces.get(kvweb.leadWorkspaceId!)!.cwd).toBe(mono);
+    // Its name, in any case, finds it again; so does its id.
+    expect(manager.ensureFor(mono, { name: "KVWeb" }).id).toBe(kvweb.id);
+    expect(manager.ensureFor(base, { projectId: kvweb.id }).id).toBe(kvweb.id);
+    // Named nothing: the user must pick; a workspace from before projects
+    // joins the first.
+    expect(() => manager.ensureFor(mono, { pick: "ask" })).toThrow(
+      'has several projects ("leveldb", "kvweb"): pick one',
+    );
+    expect(manager.ensureFor(mono).id).toBe(leveldb.id);
+    expect(manager.list()).toHaveLength(2);
   });
 
   it("takes in every workspace from before projects; a folder of archived ones is an archived project", () => {
@@ -98,6 +119,9 @@ describe("a folder's project", () => {
     expect(manager.list()).toHaveLength(2);
     // Work in an archived project's folder brings it back.
     manager.ensureFor(path.join(base, "clice2"));
+    expect(manager.list().find((p) => p.id === clice2.id)!.archivedAt).toBeNull();
+    manager.setArchived(clice2.id, true);
+    manager.ensureFor(root, { projectId: clice2.id });
     expect(manager.list().find((p) => p.id === clice2.id)!.archivedAt).toBeNull();
     expect(workspaces.get(clice2.leadWorkspaceId!)!.isArchived).toBe(false);
   });

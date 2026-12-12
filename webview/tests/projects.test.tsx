@@ -89,7 +89,7 @@ describe("project groups", () => {
     expect(header.querySelector(".ws-group-label")!.textContent).toBe("clice");
     expect(header.className).toContain("active");
     fireEvent.click(header.querySelector('[title="New session in clice"]')!);
-    expect(props.onCreateIn).toHaveBeenCalledWith("/repo/clice");
+    expect(props.onCreateIn).toHaveBeenCalledWith("/repo/clice", "p1");
     const names = [...container.querySelectorAll(".task-name-text")].map((e) => e.textContent);
     expect(names).toEqual(["modules"]);
     // Unfolded, its sessions are in view: no count of them.

@@ -499,13 +499,13 @@ describe("CreateWorkspaceDialog initial path", () => {
         onListDirs={() => {}}
         dirSuggestions={{ prefix: "", dirs: [] }}
         initialPath="/home/me/repo"
-        projectFolders={["/home/me/repo"]}
+        projectFolders={[{ folder: "/home/me/repo", project: { id: "p1", name: "repo" } }]}
       />,
     );
     expect(getByDisplayValue("/home/me/repo")).toBeTruthy();
     expect(getByPlaceholderText("repo")).toBeTruthy();
     fireEvent.click(getByText("Create"));
-    expect(onCreate).toHaveBeenCalledWith("repo", "/home/me/repo", "local", undefined);
+    expect(onCreate).toHaveBeenCalledWith("repo", "/home/me/repo", "local", { id: "p1" });
   });
 });
 

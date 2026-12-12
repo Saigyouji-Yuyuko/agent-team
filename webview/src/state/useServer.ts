@@ -1188,8 +1188,15 @@ export function useServer() {
       return "replay-demo";
     }, [handleServerMessage]),
     createWorkspace: useCallback(
-      (name: string, path: string, hostId?: string, projectName?: string) =>
-        send({ type: "create_workspace", name, path, hostId, projectName }),
+      (name: string, path: string, hostId?: string, project?: { id: string } | { name: string }) =>
+        send({
+          type: "create_workspace",
+          name,
+          path,
+          hostId,
+          ...(project && "id" in project && { projectId: project.id }),
+          ...(project && "name" in project && { projectName: project.name }),
+        }),
       [send],
     ),
     renameProject: useCallback(
